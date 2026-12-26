@@ -100195,6 +100195,10 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     void load(path);
   }, [path, load, tick]);
   useEffect(() => {
+    searchId.current++;
+    setResults(null);
+  }, [tick]);
+  useEffect(() => {
     setSel(null);
     setFilter("");
     setSearchText("");
@@ -100803,7 +100807,7 @@ function useLayoutPreferences(ctx) {
     let active = true;
     const load = () => {
       if (pending.current) return;
-      const at3 = version2.current;
+      const at3 = ++version2.current;
       void ctx.rest("/settings").then(okOrThrow).then((data) => {
         if (active && at3 === version2.current && data?.settings) setLayout(layoutPreferences(data.settings));
       }).catch((e3) => {
