@@ -100585,6 +100585,7 @@ function LocationManager({ ctx, onChange }) {
   const [editor, setEditor] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [suggestions, setSuggestions] = useState([]);
   const load = useCallback(async () => {
     const data = okOrThrow(await ctx.rest("/settings"));
     const raw = Array.isArray(data.settings?.roots) ? data.settings.roots : [];
@@ -100597,6 +100598,9 @@ function LocationManager({ ctx, onChange }) {
   useEffect(() => {
     load().catch((e3) => setError(String(e3?.message || e3)));
   }, [load]);
+  useEffect(() => {
+    ctx.rest("/locations/suggestions").then(okOrThrow).then((data) => setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : [])).catch((e3) => setError(String(e3?.message || e3)));
+  }, [ctx]);
   const persist = async (next) => {
     setBusy(true);
     setError("");
@@ -100611,6 +100615,21 @@ function LocationManager({ ctx, onChange }) {
     } finally {
       setBusy(false);
     }
+  };
+  const addSuggestion = async (suggestion) => {
+    if (busy || locked || !roots) return;
+    const item = { ...suggestion, mode: "read" };
+    setBusy(true);
+    setError("");
+    try {
+      await post(ctx, "/locations/check", item);
+    } catch (e3) {
+      setError(String(e3?.message || e3));
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    await persist([...roots, item]);
   };
   const open = (index) => {
     const original = index == null ? null : roots[index];
@@ -100692,6 +100711,7 @@ function LocationManager({ ctx, onChange }) {
       ] }, i3);
     }),
     jsx(Button2, { size: "sm", disabled: busy || locked || !roots, onClick: () => open(null), children: "Add location" }),
+    suggestions.map((item) => jsx(Button2, { size: "sm", disabled: busy || locked || !roots, onClick: () => addSuggestion(item), children: `Add ${item.label}` }, item.path)),
     editor && jsxs("form", { className: "adr-settings", onSubmit: save, children: [
       field("label", "Label"),
       field("path", "Folder path on the gateway host"),
