@@ -99017,6 +99017,7 @@ var CSS2 = `
 .adr-sep{color:var(--ui-text-quaternary)}
 .adr-filter{width:150px;font:inherit;font-size:12px;padding:3px 8px;border-radius:6px;border:1px solid var(--ui-stroke-secondary);background:transparent;color:inherit;outline:none}
 .adr-filter:focus{border-color:var(--ui-accent)}
+.adr-search{width:170px;border-radius:999px;border-color:var(--ui-accent);background:var(--ui-bg-secondary)}
 .adr-tog{font-size:12px;padding:2px 6px;border-radius:5px;cursor:pointer;color:var(--ui-text-quaternary);user-select:none}
 .adr-tog:hover{background:var(--ui-bg-secondary)}
 .adr-tog[data-on=true]{color:var(--ui-accent)}
@@ -99051,6 +99052,8 @@ var CSS2 = `
 .adr-work{flex:1;min-height:0;display:flex}
 .adr-prev{width:100%;height:100%;min-width:0;box-sizing:border-box;flex-shrink:0;border-left:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;min-height:0}
 .adr-viewer-slot{min-width:0;min-height:0;overflow:hidden}
+.adr-work[data-viewer=beside]>.adr-viewer-slot{min-width:320px}
+.adr-viewer-slot>.adr-prev{border-left:0}
 .adr-prev-head{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-prev-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .adr-prev-body{flex:1;min-height:0;overflow:auto}
@@ -100351,7 +100354,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     }),
     !collapsed && jsx("input", {
       className: "adr-filter",
-      placeholder: "Filter",
+      placeholder: "Filter this folder",
       "aria-label": `Filter ${drive.label} folder`,
       title: "Filter this folder",
       value: filter,
@@ -100362,8 +100365,8 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
       }
     }),
     !collapsed && jsx("input", {
-      className: "adr-filter",
-      placeholder: "Search",
+      className: "adr-filter adr-search",
+      placeholder: isVault ? "\u2315 Search vault \u21B5" : "\u2315 Search subfolders \u21B5",
       "aria-label": `Search ${drive.label}`,
       title: isVault ? "Search all notes by name or text; press Enter" : "Search file names recursively; press Enter",
       value: searchText,
