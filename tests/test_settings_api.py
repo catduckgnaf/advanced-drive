@@ -74,6 +74,14 @@ def test_invalid_values_do_not_write(env, patch):
     assert (root.read_bytes(), profile.read_bytes()) == before
 
 
+def test_settings_exposes_existing_effective_location_keys(env):
+    _, profile, client = env
+    write_config(profile, config({"roots": ["/srv/docs", {"path": "/srv/other", "label": "docs"}]}))
+    body = client.get("/settings").json()
+    assert body["root_keys"] == ["docs", "docs-2"]
+    assert body["settings"]["roots"][0] == "/srv/docs"
+
+
 def test_stale_location_edit_does_not_overwrite_other_session(env):
     _, profile, client = env
     original = [{"path": "/srv/docs", "mode": "write"}]
