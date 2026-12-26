@@ -82,6 +82,12 @@ def test_settings_exposes_existing_effective_location_keys(env):
     assert body["settings"]["roots"][0] == "/srv/docs"
 
 
+def test_location_keys_keep_positions_for_invalid_entries(env):
+    _, profile, client = env
+    write_config(profile, config({"roots": ["/srv/docs", "relative", {"path": "/srv/other", "label": "docs"}]}))
+    assert client.get("/settings").json()["root_keys"] == ["docs", None, "docs-2"]
+
+
 def test_stale_location_edit_does_not_overwrite_other_session(env):
     _, profile, client = env
     original = [{"path": "/srv/docs", "mode": "write"}]

@@ -143,7 +143,15 @@ def settings() -> dict:
 def settings_payload() -> dict:
     current = settings()
     shared = current.get("shared_settings") is True and profile_home() != root_home()
-    return {"settings": current, "shared_readonly": shared,
+    raw_roots = current.get("roots")
+    raw_roots = raw_roots if isinstance(raw_roots, list) else []
+    keys = []
+    previous = 0
+    for index in range(len(raw_roots)):
+        parsed = parse_roots(raw_roots[:index + 1])
+        keys.append(parsed[-1].key if len(parsed) > previous else None)
+        previous = len(parsed)
+    return {"settings": current, "root_keys": keys, "shared_readonly": shared,
             "source": "Shared root profile" if shared else "Active profile"}
 
 
