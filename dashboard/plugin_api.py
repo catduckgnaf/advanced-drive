@@ -95,7 +95,7 @@ def get_settings() -> dict:
 
 @router.post("/settings")
 def save_settings(body: dict = Body(...)) -> dict:
-    return _write(lambda: _core().save_settings(body))
+    return _write(lambda: _core().save_settings(_s(body, "settings")))
 
 
 @router.get("/roots")
