@@ -33386,6 +33386,22 @@ function settingsPatch(draft, sharedReadonly = false) {
   }
   return patch;
 }
+function stabilizeLocations(roots, keys2) {
+  if (roots.length !== keys2.length || keys2.some((k3) => typeof k3 !== "string" || !k3))
+    throw new Error("Some locations are invalid. Correct the configuration before editing locations here.");
+  return roots.map((root, i3) => {
+    const item = typeof root === "string" ? { path: root } : { ...root };
+    if (item.key) {
+      const slug = String(item.key).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "drive";
+      if (slug.slice(0, 40) !== keys2[i3])
+        throw new Error("Some location keys are ambiguous. Correct the configuration before editing locations here.");
+    } else {
+      if (keys2[i3].length > 40) throw new Error("A generated location key is too long to preserve safely. Correct the configuration before editing locations here.");
+      item.key = keys2[i3];
+    }
+    return item;
+  });
+}
 function editLocation(original, changes2, platform) {
   const result = typeof original === "string" ? { path: original, mode: "read" } : original ? { ...original } : { mode: "read" };
   for (const field of ["label", "path", "type", "mode"]) {
@@ -100564,13 +100580,17 @@ function useDrives(ctx) {
 }
 function LocationManager({ ctx, onChange }) {
   const [roots, setRoots] = useState(null);
+  const [rawRoots, setRawRoots] = useState(null);
   const [locked, setLocked] = useState(false);
   const [editor, setEditor] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     const data = okOrThrow(await ctx.rest("/settings"));
-    setRoots(Array.isArray(data.settings?.roots) ? data.settings.roots : []);
+    const raw = Array.isArray(data.settings?.roots) ? data.settings.roots : [];
+    const stable = stabilizeLocations(raw, data.root_keys || []);
+    setRawRoots(raw);
+    setRoots(stable);
     setLocked(data.shared_readonly === true);
     $settings.set(data.settings);
   }, [ctx]);
@@ -100581,7 +100601,7 @@ function LocationManager({ ctx, onChange }) {
     setBusy(true);
     setError("");
     try {
-      await post(ctx, "/settings", { settings: { roots: next }, expected_roots: roots });
+      await post(ctx, "/settings", { settings: { roots: next }, expected_roots: rawRoots });
       await load();
       if (onChange) await onChange();
       return true;
