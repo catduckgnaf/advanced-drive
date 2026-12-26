@@ -21,6 +21,7 @@ import {
 import { renderAsync as renderDocx } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import { secureLinks } from './doclinks.mjs'
+import { settingsDraft, settingsPatch, shouldActivate } from './settings.mjs'
 import { getDocument as getPdf } from 'pdfjs-dist/build/pdf.min.mjs'
 import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs'
 
@@ -34,7 +35,7 @@ const OS = (() => {
 })()
 const REVEAL_LABEL = { windows: 'Show in Explorer', macos: 'Show in Finder', linux: 'Show in file manager' }[OS]
 const NO_LOCAL = 'This drive has no local path on this computer. Add one under the drive\'s "local" setting ' +
-  '(Settings ▸ Plugins ▸ Drive).'
+  '(Settings ▸ Plugins ▸ Advanced Drive).'
 const PREVIEWABLE = /\.(docx|xlsx|pdf)$/i
 // Opened as text: shown in the viewer, and edited in place on a write drive.
 const TEXTUAL = /\.(md|markdown|txt|text|ya?ml|json|jsonc|csv|tsv|ini|toml|conf|cfg|log|xml|html?|css|m?js|ts|py|sh|env\.example)$/i
@@ -43,7 +44,7 @@ const MAX_PDF_PAGES = 60
 const MAX_PREVIEW_SHEETS = 32
 const MAX_PREVIEW_ROWS = 1000
 const MAX_PREVIEW_COLUMNS = 200
-const CONFIG_HINT = 'Drives are set per profile in the plugin settings (Settings ▸ Plugins ▸ Drive, or ' +
+const CONFIG_HINT = 'Drives are set per profile in the plugin settings (Settings ▸ Plugins ▸ Advanced Drive, or ' +
   'hermes plugins config advanced-drive), as a list of {label, path} with optional mode (read or write), type ' +
   '(files, vault or hermes-config) and local map.'
 
@@ -102,6 +103,11 @@ const CSS = `
 .adr-row-head:hover{background:var(--ui-bg-primary,transparent)}
 .adr-ico{color:var(--ui-text-quaternary);text-align:center}
 .adr-ico[data-dir=true]{color:var(--ui-accent)}
+.adr-select-icon{font:inherit;border:0;padding:0;background:transparent;cursor:pointer;border-radius:3px}
+.adr-select-icon:focus-visible{outline:2px solid var(--ui-accent)}
+.adr-settings label{display:flex;flex-direction:column;gap:4px}
+.adr-settings label.adr-check-setting{flex-direction:row;align-items:center;gap:8px}
+.adr-settings textarea{min-height:100px;font-family:ui-monospace,Consolas,monospace;resize:vertical}
 .adr-name{overflow:hidden;text-overflow:ellipsis}
 .adr-num{text-align:right;color:var(--ui-text-tertiary);font-size:11.5px;font-variant-numeric:tabular-nums}
 .adr-note{padding:10px 14px;color:var(--ui-text-tertiary);font-size:12px}
@@ -215,6 +221,7 @@ const CSS = `
 
 // A palette command asks the page to show one drive.
 const $request = atom(null)
+const $settings = atom({})
 // The chat the user was last in, so "Insert path in chat" from this page can find it again.
 let lastSession = null
 
@@ -1087,6 +1094,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   const closeMenu = useCallback(() => setMenu(null), [])
   const act = useMemo(() => actions(ctx), [ctx])
   const tick = useValue($changed)
+  const settings = useValue($settings)
   const upload = useRef(null)
   // Only the newest request may land, so a slow reply for a folder already left can't overwrite the current one.
   const reqId = useRef(0)
@@ -1253,11 +1261,14 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
       const dim = Boolean(e.link)
       const why = e.link === 'outside' ? `${it.abs} (a link to a place outside ${drive.label})` : `${it.abs} (broken link)`
       return jsxs('div', { className: 'adr-row', 'data-sel': sel?.rel === it.rel, 'data-dim': dim, title: dim ? why : it.abs,
-        onClick: () => { if (!dim) setSel(it) },
-        onDoubleClick: () => { if (!dim) activate(it) },
+        onClick: ev => { if (!dim) { setSel(it); if (shouldActivate(settings, it.dir, ev.detail)) activate(it) } },
+        onDoubleClick: () => { if (!dim && !shouldActivate(settings, it.dir, 1)) activate(it) },
         onContextMenu: ev => (dim ? ev.preventDefault() : (setSel(it), openMenu(ev, it))),
         children: [
-          jsx('span', { className: 'adr-ico', 'data-dir': e.dir, children: e.dir ? '▸' : dim ? '↪' : '·' }),
+          jsx('button', { type: 'button', className: 'adr-ico adr-select-icon', 'data-dir': e.dir,
+            disabled: dim, 'aria-label': `Select ${e.name} without opening`, title: 'Select without opening',
+            onClick: ev => { ev.stopPropagation(); if (!dim) setSel(it) },
+            onDoubleClick: ev => ev.stopPropagation(), children: e.dir ? '▸' : dim ? '↪' : '·' }),
           jsx('span', { className: 'adr-name', children: e.name }),
           jsx('span', { className: 'adr-num', children: dim ? 'link' : fmtSize(e.size) }),
           jsx('span', { className: 'adr-num', children: fmtTime(e.mtime) })
@@ -1399,6 +1410,15 @@ function useDrives(ctx) {
 
 function DrivePage({ ctx }) {
   const { drives, error, status, reload } = useDrives(ctx)
+  useEffect(() => {
+    let active = true
+    const loadSettings = () => { void ctx.rest('/settings').then(unwrap).then(data => {
+      if (active && data?.settings) $settings.set(data.settings)
+    }).catch(() => { if (active) $settings.set({}) }) }
+    loadSettings()
+    const dispose = ctx.addEventListener(window, 'focus', loadSettings)
+    return () => { active = false; dispose() }
+  }, [ctx])
   const [shown, setShownRaw] = useState(() => ctx.storage.get('shown', null))
   const request = useValue($request)
   const dialog = useValue($dialog)
@@ -1473,7 +1493,7 @@ function DrivePage({ ctx }) {
     }) }),
     jsx('div', { className: 'adr-rail-foot', children: active.length < keys.length
       ? jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => setShown(keys), children: 'Show all drives' })
-      : 'Click a drive to show only it; tick drives to stack them. Double-click a file to open it: PDF, Word, Excel, text and notes open here. Drives set to write can be changed; deletes go to each drive\'s trash.' })
+      : 'Click a drive to show only it; tick drives to stack them. Use an item’s icon or context menu to select it without opening. Drives set to write can be changed; deletes go to each drive\'s trash.' })
   ] })
 
   return jsxs('div', { className: 'adr', children: [rail,
@@ -1489,7 +1509,60 @@ function DrivePage({ ctx }) {
 
 function SettingsPage({ ctx }) {
   const { drives, error } = useDrives(ctx)
+  const [draft, setDraft] = useState(null)
+  const [source, setSource] = useState('')
+  const [sharedReadonly, setSharedReadonly] = useState(false)
+  const [settingsError, setSettingsError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    let active = true
+    ctx.rest('/settings').then(okOrThrow).then(data => {
+      if (!data?.settings || typeof data.settings !== 'object') throw new Error('Invalid settings response')
+      if (active) { setDraft(settingsDraft(data.settings)); setSource(data.source || ''); setSharedReadonly(data.shared_readonly === true); $settings.set(data.settings) }
+    }).catch(e => { if (active) setSettingsError(String(e?.message || e)) })
+    return () => { active = false }
+  }, [ctx])
+  const update = (key, value) => { setDraft(d => ({ ...d, [key]: value })); setSaved(false) }
+  const save = async ev => {
+    ev.preventDefault()
+    if (busy) return
+    setSettingsError(''); setSaved(false)
+    try {
+      const patch = settingsPatch(draft, sharedReadonly)
+      setBusy(true)
+      await post(ctx, '/settings', { settings: patch })
+      const data = okOrThrow(await ctx.rest('/settings'))
+      if (!data?.settings || typeof data.settings !== 'object') throw new Error('Invalid settings response')
+      setDraft(settingsDraft(data.settings)); setSource(data.source || ''); setSharedReadonly(data.shared_readonly === true); $settings.set(data.settings); setSaved(true)
+    } catch (e) { setSettingsError(String(e?.message || e)) } finally { setBusy(false) }
+  }
+  const check = (key, label) => jsxs('label', { className: 'adr-check-setting', children: [
+    jsx('input', { type: 'checkbox', checked: draft[key], disabled: busy,
+      onChange: ev => update(key, ev.target.checked) }), label] }, key)
+  const sharedLocked = sharedReadonly && draft?.shared_settings === true
+  const number = (key, label, min, max) => jsxs('label', { children: [label,
+    jsx('input', { className: 'adr-input', type: 'number', min, max, step: 1, value: draft[key], disabled: busy || sharedLocked,
+      onChange: ev => update(key, ev.target.value) })] }, key)
   return jsxs('div', { className: 'adr-settings', children: [
+    jsx('h3', { children: 'Advanced Drive settings' }),
+    settingsError && jsx('p', { role: 'alert', className: 'adr-err', children: `Settings: ${settingsError}` }),
+    !draft && !settingsError && jsx('p', { children: 'Loading settings…' }),
+    draft && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [
+      source && jsx('p', { children: `Settings source: ${String(source)}` }),
+      check('shared_settings', 'Use shared settings for drives and limits'),
+      sharedLocked && jsx('p', { children: 'The shared settings file is read-only. Maximum entries and trash retention cannot be changed while sharing is on. Turn sharing off to edit local values.' }),
+      number('max_entries', 'Maximum entries per folder (50–20000)', 50, 20000),
+      number('trash_days', 'Trash retention in days (1–365)', 1, 365),
+      check('single_click_files', 'Open files with a single click'),
+      check('single_click_folders', 'Open folders with a single click'),
+      jsx('p', { children: 'Use the icon or right-click an item to select it without opening.' }),
+      jsxs('label', { children: ['Additional generated files (JSON: file name to what to edit instead)',
+        jsx('textarea', { className: 'adr-input', value: draft.generated_files, disabled: busy, spellCheck: false,
+          onChange: ev => update('generated_files', ev.target.value) })] }),
+      jsx('div', { children: jsx(Button, { type: 'submit', size: 'sm', disabled: busy, children: busy ? 'Saving…' : 'Save settings' }) }),
+      saved && jsx('p', { role: 'status', children: 'Settings saved.' })
+    ] }),
     jsx('h3', { children: 'Drives for this profile' }),
     error && jsx('p', { children: `The backend did not answer: ${error}` }),
     drives && !drives.length && jsx('p', { children: 'None configured yet.' }),
@@ -1526,7 +1599,7 @@ function SettingsPage({ ctx }) {
 
 export default {
   id: ID,
-  name: 'Drive',
+  name: 'Advanced Drive',
   description: 'Your drives in their own page: browse them side by side, preview and edit files, open them on this computer.',
   defaultEnabled: false,
   register(ctx) {
@@ -1543,11 +1616,11 @@ export default {
 
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(DrivePage, { ctx }) },
-      { id: 'nav', area: SIDEBAR_NAV_AREA, order: 54, data: { path: PATH, label: 'Drive', codicon: 'folder' } },
-      { id: 'open', area: PALETTE_AREA, data: { id: `${ID}.open`, label: 'Open Drive',
+      { id: 'nav', area: SIDEBAR_NAV_AREA, order: 54, data: { path: PATH, label: 'Advanced Drive', codicon: 'folder' } },
+      { id: 'open', area: PALETTE_AREA, data: { id: `${ID}.open`, label: 'Open Advanced Drive',
         keywords: ['drive', 'files', 'folders', 'google drive', 'nas', 'share'], run: () => host.navigate(PATH) } }
     ])
-    ctx.registerSettingsPage({ id: 'drive', title: 'Drive', icon: 'folder', render: () => jsx(SettingsPage, { ctx }) })
+    ctx.registerSettingsPage({ id: 'drive', title: 'Advanced Drive', icon: 'folder', render: () => jsx(SettingsPage, { ctx }) })
 
     // One palette command per drive ("Open NAS in Drive"), refreshed when the list changes.
     let disposeDrives = () => {}
@@ -1564,7 +1637,7 @@ export default {
       known = sig
       disposeDrives()
       disposeDrives = ctx.registerMany(drives.map(d => ({ id: `open-${d.key}`, area: PALETTE_AREA,
-        data: { id: `${ID}.open.${d.key}`, label: `Open ${d.label} in Drive`, keywords: ['drive', d.label.toLowerCase()],
+        data: { id: `${ID}.open.${d.key}`, label: `Open ${d.label} in Advanced Drive`, keywords: ['drive', d.label.toLowerCase()],
           run: () => { $request.set(d.key); host.navigate(PATH) } } })))
     }
     void syncPalette()

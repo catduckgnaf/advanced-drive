@@ -1,0 +1,169 @@
+"""Settings contracts against real, isolated profile configuration files."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from advanced_drive import core
+from advanced_drive.dashboard import plugin_api
+
+
+def config(settings, **other):
+    return {**other, "plugins": {"entries": {"advanced-drive": {"settings": settings}}}}
+
+
+def write_config(path, data):
+    # JSON is valid YAML, and lets these fixtures avoid any mocked config store.
+    import json
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    root = tmp_path / "hermes"
+    profile = root / "profiles" / "work"
+    root_config = root / "config.yaml"
+    profile_config = profile / "config.yaml"
+    write_config(root_config, config({"max_entries": 400, "trash_days": 45,
+                                      "roots": [{"key": "shared", "path": "/srv/shared"}]}))
+    write_config(profile_config, config({"future": {"keep": True}}, other={"keep": 7}))
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setattr(core, "profile_home", lambda: profile)
+    monkeypatch.setattr(core, "root_home", lambda: root)
+    monkeypatch.setattr(core, "_profile_config", lambda: core.yaml_load(profile_config))
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    return root_config, profile_config, TestClient(app)
+
+
+def post(client, patch):
+    return client.post("/settings", json={"settings": patch}).json()
+
+
+def test_profile_save_without_config_store_preserves_other_data(env, monkeypatch):
+    root, profile, client = env
+    # Hermes 1.0 has no hermes_cli.config_store; an accidental import must fail.
+    monkeypatch.setitem(__import__("sys").modules, "hermes_cli.config_store", None)
+    original_root = root.read_bytes()
+    body = client.get("/settings").json()
+    assert body["settings"]["single_click_files"] is False
+    assert isinstance(body["source"], str) and body["source"].strip()
+    result = post(client, {"single_click_files": True})
+    assert result["ok"] is True
+    assert result["settings"]["single_click_files"] is True
+    saved = core.yaml_load(profile)
+    assert saved["other"] == {"keep": 7}
+    assert core._entry_settings(saved)["future"] == {"keep": True}
+    assert root.read_bytes() == original_root
+
+
+@pytest.mark.parametrize("patch", [
+    {"max_entries": 49}, {"trash_days": 366}, {"single_click_files": 1},
+    {"roots": [{"path": "relative"}]}, {"unknown": True},
+    {"generated_files": []}, {"generated_files": {"SOUL.md": 1}},
+    {"generated_files": {"SOUL.md": None}},
+])
+def test_invalid_values_do_not_write(env, patch):
+    root, profile, client = env
+    before = (root.read_bytes(), profile.read_bytes())
+    result = post(client, patch)
+    assert result["ok"] is False
+    assert result["status"] == 422
+    assert (root.read_bytes(), profile.read_bytes()) == before
+
+
+def test_generated_files_string_map_round_trip(env):
+    _, profile, client = env
+    value = {"generated.yaml": "source.yaml", "SOUL.md": "personality sources"}
+    result = post(client, {"generated_files": value})
+    assert result["ok"] is True
+    assert result["settings"]["generated_files"] == value
+    assert core._entry_settings(core.yaml_load(profile))["generated_files"] == value
+    assert client.get("/settings").json()["settings"]["generated_files"] == value
+
+
+def test_unrelated_legacy_config_is_not_normalized(env):
+    _, profile, client = env
+    write_config(profile, config({"future": 3}, max_turns=27, model="example"))
+    before = core.yaml_load(profile)
+    assert post(client, {"single_click_files": True})["ok"] is True
+    after = core.yaml_load(profile)
+    assert after["max_turns"] == before["max_turns"]
+    assert after["model"] == before["model"]
+
+
+def test_drive_update_preserves_unknown_fields(env):
+    _, profile, client = env
+    write_config(profile, config({"future": 3, "roots": [
+        {"key": "docs", "path": "/srv/docs", "future": {"flag": 1}}]}))
+    result = post(client, {"roots": [{"key": "docs", "path": "/srv/docs", "label": "Docs"}]})
+    assert result["ok"] is True
+    saved = core._entry_settings(core.yaml_load(profile))
+    assert saved["future"] == 3
+    assert saved["roots"][0]["future"] == {"flag": 1}
+
+
+@pytest.mark.parametrize("stored, updated", [
+    ({"key": "docs", "path": "/srv/docs"}, {"path": "/srv/docs"}),
+    ({"path": "/srv/docs"}, {"key": "docs", "path": "/srv/docs"}),
+])
+def test_drive_update_matches_path_when_keys_differ(env, stored, updated):
+    _, profile, client = env
+    write_config(profile, config({"roots": [{**stored, "future": {"flag": 1}}]}))
+    assert post(client, {"roots": [{**updated, "label": "Docs"}]})["ok"] is True
+    saved = core._entry_settings(core.yaml_load(profile))["roots"][0]
+    assert saved["future"] == {"flag": 1}
+
+
+def test_drive_update_rejects_conflicting_key_and_path_matches(env):
+    _, profile, client = env
+    write_config(profile, config({"roots": [
+        {"key": "one", "path": "/srv/one", "future": 1},
+        {"key": "two", "path": "/srv/two", "future": 2},
+    ]}))
+    before = profile.read_bytes()
+    result = post(client, {"roots": [{"key": "one", "path": "/srv/two"}]})
+    assert result["ok"] is False and result["status"] == 422
+    assert profile.read_bytes() == before
+
+
+def test_named_profile_shared_settings_are_readonly(env):
+    root, profile, client = env
+    write_config(profile, config({"shared_settings": True, "max_entries": 100,
+                                  "trash_days": 10, "roots": [{"path": "/srv/local"}]}))
+    before_root = root.read_bytes()
+    body = client.get("/settings").json()
+    assert body["shared_readonly"] is True
+    assert isinstance(body["source"], str) and body["source"].strip()
+    assert body["settings"]["roots"] == [{"key": "shared", "path": "/srv/shared"}]
+    assert body["settings"]["max_entries"] == 400
+    assert body["settings"]["trash_days"] == 45
+    before_profile = profile.read_bytes()
+    for patch in ({"roots": []}, {"max_entries": 500}, {"trash_days": 20}):
+        result = post(client, patch)
+        assert result["ok"] is False and result["status"] == 403
+        assert profile.read_bytes() == before_profile
+    assert post(client, {"single_click_folders": True})["ok"] is True
+    assert root.read_bytes() == before_root
+
+
+def test_simultaneous_patches_do_not_silently_lose_updates(env):
+    _, profile, client = env
+    barrier = Barrier(2)
+    def update(patch):
+        barrier.wait(timeout=10)
+        return post(client, patch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(update, {"single_click_files": True}),
+                   pool.submit(update, {"single_click_folders": True})]
+        results = [future.result(timeout=20) for future in futures]
+    saved = core._entry_settings(core.yaml_load(profile))
+    for result, key in zip(results, ("single_click_files", "single_click_folders")):
+        if result["ok"]:
+            assert saved[key] is True
+        else:
+            assert result["status"] in (409, 503)
+    assert any(result["ok"] for result in results)
+    assert saved["future"] == {"keep": True}

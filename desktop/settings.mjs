@@ -1,0 +1,36 @@
+// The settings endpoint accepts a partial settings object, leaving roots and unknown keys intact.
+export function settingsDraft(settings = {}) {
+  return {
+    max_entries: String(settings.max_entries ?? 2000),
+    trash_days: String(settings.trash_days ?? 30),
+    shared_settings: settings.shared_settings === true,
+    single_click_files: settings.single_click_files === true,
+    single_click_folders: settings.single_click_folders === true,
+    generated_files: JSON.stringify(settings.generated_files ?? {}, null, 2)
+  }
+}
+
+export function settingsPatch(draft, sharedReadonly = false) {
+  const integer = (value, name, min, max) => {
+    if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max)
+      throw new Error(`${name} must be an integer from ${min} to ${max}.`)
+    return Number(value)
+  }
+  let generated
+  try { generated = JSON.parse(draft.generated_files) } catch { throw new Error('Generated files must be a JSON object.') }
+  if (!generated || Array.isArray(generated) || typeof generated !== 'object' ||
+      Object.values(generated).some(v => typeof v !== 'string'))
+    throw new Error('Generated files must be a JSON object mapping file names to descriptions.')
+  const patch = { shared_settings: draft.shared_settings,
+    single_click_files: draft.single_click_files, single_click_folders: draft.single_click_folders,
+    generated_files: generated }
+  if (!(sharedReadonly && draft.shared_settings)) {
+    patch.max_entries = integer(draft.max_entries, 'Maximum entries', 50, 20000)
+    patch.trash_days = integer(draft.trash_days, 'Trash days', 1, 365)
+  }
+  return patch
+}
+
+export function shouldActivate(settings, directory, clickCount) {
+  return clickCount === 1 && (directory ? settings.single_click_folders === true : settings.single_click_files === true)
+}

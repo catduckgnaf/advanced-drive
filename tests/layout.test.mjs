@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+// CI invokes this file explicitly; include the settings contract suite as well.
+import './settings-ui.test.mjs'
 import {
   canResize, clampPaneShare, MIN_PANE, MIN_SHARE, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
 } from '../desktop/layout.mjs'
@@ -66,20 +68,18 @@ test('the split divider keeps both sides usable', () => {
   assert.equal(clampPaneShare(undefined), 0.5)
 })
 
-test('the page shows Drive but keeps the advanced-drive plugin ID', async () => {
+test('the page shows Advanced Drive but keeps the advanced-drive plugin ID', async () => {
   const src = await read('../desktop/plugin.src.js')
   assert.match(src, /const ID = 'advanced-drive'/)
   assert.match(src, /const PATH = '\/advanced-drive'/)
-  assert.match(src, /name: 'Drive',/)
-  assert.match(src, /title: 'Drive', icon: 'folder'/)
-  assert.match(src, /title: 'Drive unavailable'/)
-  assert.ok(!/(name|title|label): 'Advanced Drive'/.test(src), 'no user-facing "Advanced Drive" label is left')
+  assert.match(src, /name: 'Advanced Drive',/)
+  assert.match(src, /title: 'Advanced Drive', icon: 'folder'/)
   const yaml = await read('../plugin.yaml')
   assert.match(yaml, /^name: advanced-drive$/m)
-  assert.match(yaml, /^label: Drive$/m)
+  assert.match(yaml, /^label: Advanced Drive$/m)
   const manifest = JSON.parse(await read('../dashboard/manifest.json'))
   assert.equal(manifest.name, 'advanced-drive')
-  assert.equal(manifest.label, 'Drive')
+  assert.equal(manifest.label, 'Advanced Drive')
 })
 
 test('the page wires collapse and split controls to the layout helpers', async () => {
@@ -92,10 +92,9 @@ test('the page wires collapse and split controls to the layout helpers', async (
   assert.match(src, /'aria-orientation': vertical \? 'vertical' : 'horizontal'/)
 })
 
-test('the built plugin carries the layout helpers and the Drive name', async () => {
+test('the built plugin carries the layout helpers and the Advanced Drive name', async () => {
   const built = await read('../desktop/plugin.js')
   assert.match(built, /function splitPanes/)
   assert.match(built, /function sectionFlex/)
-  assert.match(built, /name: "Drive"/)
-  assert.ok(!built.includes('Advanced Drive'))
+  assert.match(built, /name: "Advanced Drive"/)
 })
