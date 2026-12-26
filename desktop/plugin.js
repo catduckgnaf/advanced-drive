@@ -33349,6 +33349,47 @@ function secureLinks(container, base, openExternal) {
   }
 }
 
+// desktop/settings.mjs
+function settingsDraft(settings = {}) {
+  return {
+    max_entries: String(settings.max_entries ?? 2e3),
+    trash_days: String(settings.trash_days ?? 30),
+    shared_settings: settings.shared_settings === true,
+    single_click_files: settings.single_click_files === true,
+    single_click_folders: settings.single_click_folders === true,
+    generated_files: JSON.stringify(settings.generated_files ?? {}, null, 2)
+  };
+}
+function settingsPatch(draft, sharedReadonly = false) {
+  const integer = (value, name, min, max) => {
+    if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max)
+      throw new Error(`${name} must be an integer from ${min} to ${max}.`);
+    return Number(value);
+  };
+  let generated;
+  try {
+    generated = JSON.parse(draft.generated_files);
+  } catch {
+    throw new Error("Generated files must be a JSON object.");
+  }
+  if (!generated || Array.isArray(generated) || typeof generated !== "object" || Object.values(generated).some((v3) => typeof v3 !== "string"))
+    throw new Error("Generated files must be a JSON object mapping file names to descriptions.");
+  const patch = {
+    shared_settings: draft.shared_settings,
+    single_click_files: draft.single_click_files,
+    single_click_folders: draft.single_click_folders,
+    generated_files: generated
+  };
+  if (!(sharedReadonly && draft.shared_settings)) {
+    patch.max_entries = integer(draft.max_entries, "Maximum entries", 50, 2e4);
+    patch.trash_days = integer(draft.trash_days, "Trash days", 1, 365);
+  }
+  return patch;
+}
+function shouldActivate(settings, directory, clickCount) {
+  return clickCount === 1 && (directory ? settings.single_click_folders === true : settings.single_click_files === true);
+}
+
 // node_modules/pdfjs-dist/build/pdf.min.mjs
 var t = !("object" != typeof process || process + "" != "[object process]" || process.versions.nw || process.versions.electron && process.type && "browser" !== process.type);
 var e = [1 / 0, 1 / 0, -1 / 0, -1 / 0];
@@ -98873,7 +98914,7 @@ var OS = (() => {
   return "linux";
 })();
 var REVEAL_LABEL = { windows: "Show in Explorer", macos: "Show in Finder", linux: "Show in file manager" }[OS];
-var NO_LOCAL = `This drive has no local path on this computer. Add one under the drive's "local" setting (Settings \u25B8 Plugins \u25B8 Drive).`;
+var NO_LOCAL = `This drive has no local path on this computer. Add one under the drive's "local" setting (Settings \u25B8 Plugins \u25B8 Advanced Drive).`;
 var PREVIEWABLE = /\.(docx|xlsx|pdf)$/i;
 var TEXTUAL = /\.(md|markdown|txt|text|ya?ml|json|jsonc|csv|tsv|ini|toml|conf|cfg|log|xml|html?|css|m?js|ts|py|sh|env\.example)$/i;
 var NOTE = /\.md$/i;
@@ -98881,7 +98922,7 @@ var MAX_PDF_PAGES = 60;
 var MAX_PREVIEW_SHEETS = 32;
 var MAX_PREVIEW_ROWS = 1e3;
 var MAX_PREVIEW_COLUMNS = 200;
-var CONFIG_HINT = "Drives are set per profile in the plugin settings (Settings \u25B8 Plugins \u25B8 Drive, or hermes plugins config advanced-drive), as a list of {label, path} with optional mode (read or write), type (files, vault or hermes-config) and local map.";
+var CONFIG_HINT = "Drives are set per profile in the plugin settings (Settings \u25B8 Plugins \u25B8 Advanced Drive, or hermes plugins config advanced-drive), as a list of {label, path} with optional mode (read or write), type (files, vault or hermes-config) and local map.";
 var CSS2 = `
 .adr{height:100%;display:flex;min-height:0;color:var(--ui-text-primary);font-size:13px}
 .adr-rail{width:232px;flex-shrink:0;border-right:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;min-height:0}
@@ -98936,6 +98977,11 @@ var CSS2 = `
 .adr-row-head:hover{background:var(--ui-bg-primary,transparent)}
 .adr-ico{color:var(--ui-text-quaternary);text-align:center}
 .adr-ico[data-dir=true]{color:var(--ui-accent)}
+.adr-select-icon{font:inherit;border:0;padding:0;background:transparent;cursor:pointer;border-radius:3px}
+.adr-select-icon:focus-visible{outline:2px solid var(--ui-accent)}
+.adr-settings label{display:flex;flex-direction:column;gap:4px}
+.adr-settings label.adr-check-setting{flex-direction:row;align-items:center;gap:8px}
+.adr-settings textarea{min-height:100px;font-family:ui-monospace,Consolas,monospace;resize:vertical}
 .adr-name{overflow:hidden;text-overflow:ellipsis}
 .adr-num{text-align:right;color:var(--ui-text-tertiary);font-size:11.5px;font-variant-numeric:tabular-nums}
 .adr-note{padding:10px 14px;color:var(--ui-text-tertiary);font-size:12px}
@@ -99047,6 +99093,7 @@ var CSS2 = `
 .adn-foot{font-size:11px;color:var(--ui-text-quaternary)}
 `;
 var $request = atom(null);
+var $settings = atom({});
 var lastSession = null;
 function previewBounds(ref, decodeRange) {
   const range = decodeRange(ref || "A1");
@@ -100056,6 +100103,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   const closeMenu = useCallback(() => setMenu(null), []);
   const act = useMemo(() => actions(ctx), [ctx]);
   const tick = useValue($changed);
+  const settings = useValue($settings);
   const upload = useRef(null);
   const reqId = useRef(0);
   const writable = Boolean(drive.writable) && drive.type !== "hermes-config";
@@ -100294,15 +100342,31 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
         "data-sel": sel?.rel === it3.rel,
         "data-dim": dim,
         title: dim ? why : it3.abs,
-        onClick: () => {
-          if (!dim) setSel(it3);
+        onClick: (ev) => {
+          if (!dim) {
+            setSel(it3);
+            if (shouldActivate(settings, it3.dir, ev.detail)) activate(it3);
+          }
         },
         onDoubleClick: () => {
-          if (!dim) activate(it3);
+          if (!dim && !shouldActivate(settings, it3.dir, 1)) activate(it3);
         },
         onContextMenu: (ev) => dim ? ev.preventDefault() : (setSel(it3), openMenu(ev, it3)),
         children: [
-          jsx("span", { className: "adr-ico", "data-dir": e3.dir, children: e3.dir ? "\u25B8" : dim ? "\u21AA" : "\xB7" }),
+          jsx("button", {
+            type: "button",
+            className: "adr-ico adr-select-icon",
+            "data-dir": e3.dir,
+            disabled: dim,
+            "aria-label": `Select ${e3.name} without opening`,
+            title: "Select without opening",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              if (!dim) setSel(it3);
+            },
+            onDoubleClick: (ev) => ev.stopPropagation(),
+            children: e3.dir ? "\u25B8" : dim ? "\u21AA" : "\xB7"
+          }),
           jsx("span", { className: "adr-name", children: e3.name }),
           jsx("span", { className: "adr-num", children: dim ? "link" : fmtSize(e3.size) }),
           jsx("span", { className: "adr-num", children: fmtTime(e3.mtime) })
@@ -100482,6 +100546,22 @@ function useDrives(ctx) {
 }
 function DrivePage({ ctx }) {
   const { drives, error, status, reload } = useDrives(ctx);
+  useEffect(() => {
+    let active2 = true;
+    const loadSettings = () => {
+      void ctx.rest("/settings").then(unwrap).then((data) => {
+        if (active2 && data?.settings) $settings.set(data.settings);
+      }).catch(() => {
+        if (active2) $settings.set({});
+      });
+    };
+    loadSettings();
+    const dispose = ctx.addEventListener(window, "focus", loadSettings);
+    return () => {
+      active2 = false;
+      dispose();
+    };
+  }, [ctx]);
   const [shown, setShownRaw] = useState(() => ctx.storage.get("shown", null));
   const request = useValue($request);
   const dialog = useValue($dialog);
@@ -100579,7 +100659,7 @@ function DrivePage({ ctx }) {
         ]
       }, d3.key);
     }) }),
-    jsx("div", { className: "adr-rail-foot", children: active.length < keys2.length ? jsx(Button2, { size: "sm", variant: "ghost", onClick: () => setShown(keys2), children: "Show all drives" }) : "Click a drive to show only it; tick drives to stack them. Double-click a file to open it: PDF, Word, Excel, text and notes open here. Drives set to write can be changed; deletes go to each drive's trash." })
+    jsx("div", { className: "adr-rail-foot", children: active.length < keys2.length ? jsx(Button2, { size: "sm", variant: "ghost", onClick: () => setShown(keys2), children: "Show all drives" }) : "Click a drive to show only it; tick drives to stack them. Use an item\u2019s icon or context menu to select it without opening. Drives set to write can be changed; deletes go to each drive's trash." })
   ] });
   return jsxs("div", { className: "adr", children: [
     rail,
@@ -100604,7 +100684,104 @@ function DrivePage({ ctx }) {
 }
 function SettingsPage({ ctx }) {
   const { drives, error } = useDrives(ctx);
+  const [draft, setDraft] = useState(null);
+  const [source, setSource] = useState("");
+  const [sharedReadonly, setSharedReadonly] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    let active = true;
+    ctx.rest("/settings").then(okOrThrow).then((data) => {
+      if (!data?.settings || typeof data.settings !== "object") throw new Error("Invalid settings response");
+      if (active) {
+        setDraft(settingsDraft(data.settings));
+        setSource(data.source || "");
+        setSharedReadonly(data.shared_readonly === true);
+        $settings.set(data.settings);
+      }
+    }).catch((e3) => {
+      if (active) setSettingsError(String(e3?.message || e3));
+    });
+    return () => {
+      active = false;
+    };
+  }, [ctx]);
+  const update = (key, value) => {
+    setDraft((d3) => ({ ...d3, [key]: value }));
+    setSaved(false);
+  };
+  const save = async (ev) => {
+    ev.preventDefault();
+    if (busy) return;
+    setSettingsError("");
+    setSaved(false);
+    try {
+      const patch = settingsPatch(draft, sharedReadonly);
+      setBusy(true);
+      await post(ctx, "/settings", { settings: patch });
+      const data = okOrThrow(await ctx.rest("/settings"));
+      if (!data?.settings || typeof data.settings !== "object") throw new Error("Invalid settings response");
+      setDraft(settingsDraft(data.settings));
+      setSource(data.source || "");
+      setSharedReadonly(data.shared_readonly === true);
+      $settings.set(data.settings);
+      setSaved(true);
+    } catch (e3) {
+      setSettingsError(String(e3?.message || e3));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const check = (key, label) => jsxs("label", { className: "adr-check-setting", children: [
+    jsx("input", {
+      type: "checkbox",
+      checked: draft[key],
+      disabled: busy,
+      onChange: (ev) => update(key, ev.target.checked)
+    }),
+    label
+  ] }, key);
+  const sharedLocked = sharedReadonly && draft?.shared_settings === true;
+  const number = (key, label, min, max) => jsxs("label", { children: [
+    label,
+    jsx("input", {
+      className: "adr-input",
+      type: "number",
+      min,
+      max,
+      step: 1,
+      value: draft[key],
+      disabled: busy || sharedLocked,
+      onChange: (ev) => update(key, ev.target.value)
+    })
+  ] }, key);
   return jsxs("div", { className: "adr-settings", children: [
+    jsx("h3", { children: "Advanced Drive settings" }),
+    settingsError && jsx("p", { role: "alert", className: "adr-err", children: `Settings: ${settingsError}` }),
+    !draft && !settingsError && jsx("p", { children: "Loading settings\u2026" }),
+    draft && jsxs("form", { className: "adr-settings", onSubmit: save, children: [
+      source && jsx("p", { children: `Settings source: ${String(source)}` }),
+      check("shared_settings", "Use shared settings for drives and limits"),
+      sharedLocked && jsx("p", { children: "The shared settings file is read-only. Maximum entries and trash retention cannot be changed while sharing is on. Turn sharing off to edit local values." }),
+      number("max_entries", "Maximum entries per folder (50\u201320000)", 50, 2e4),
+      number("trash_days", "Trash retention in days (1\u2013365)", 1, 365),
+      check("single_click_files", "Open files with a single click"),
+      check("single_click_folders", "Open folders with a single click"),
+      jsx("p", { children: "Use the icon or right-click an item to select it without opening." }),
+      jsxs("label", { children: [
+        "Additional generated files (JSON: file name to what to edit instead)",
+        jsx("textarea", {
+          className: "adr-input",
+          value: draft.generated_files,
+          disabled: busy,
+          spellCheck: false,
+          onChange: (ev) => update("generated_files", ev.target.value)
+        })
+      ] }),
+      jsx("div", { children: jsx(Button2, { type: "submit", size: "sm", disabled: busy, children: busy ? "Saving\u2026" : "Save settings" }) }),
+      saved && jsx("p", { role: "status", children: "Settings saved." })
+    ] }),
     jsx("h3", { children: "Drives for this profile" }),
     error && jsx("p", { children: `The backend did not answer: ${error}` }),
     drives && !drives.length && jsx("p", { children: "None configured yet." }),
@@ -100637,7 +100814,7 @@ function SettingsPage({ ctx }) {
 }
 var plugin_src_default = {
   id: ID,
-  name: "Drive",
+  name: "Advanced Drive",
   description: "Your drives in their own page: browse them side by side, preview and edit files, open them on this computer.",
   defaultEnabled: false,
   register(ctx) {
@@ -100654,15 +100831,15 @@ var plugin_src_default = {
     ctx.onDispose(() => unsub());
     ctx.registerMany([
       { id: "page", area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(DrivePage, { ctx }) },
-      { id: "nav", area: SIDEBAR_NAV_AREA, order: 54, data: { path: PATH, label: "Drive", codicon: "folder" } },
+      { id: "nav", area: SIDEBAR_NAV_AREA, order: 54, data: { path: PATH, label: "Advanced Drive", codicon: "folder" } },
       { id: "open", area: PALETTE_AREA, data: {
         id: `${ID}.open`,
-        label: "Open Drive",
+        label: "Open Advanced Drive",
         keywords: ["drive", "files", "folders", "google drive", "nas", "share"],
         run: () => host.navigate(PATH)
       } }
     ]);
-    ctx.registerSettingsPage({ id: "drive", title: "Drive", icon: "folder", render: () => jsx(SettingsPage, { ctx }) });
+    ctx.registerSettingsPage({ id: "drive", title: "Advanced Drive", icon: "folder", render: () => jsx(SettingsPage, { ctx }) });
     let disposeDrives = () => {
     };
     let known = "";
@@ -100682,7 +100859,7 @@ var plugin_src_default = {
         area: PALETTE_AREA,
         data: {
           id: `${ID}.open.${d3.key}`,
-          label: `Open ${d3.label} in Drive`,
+          label: `Open ${d3.label} in Advanced Drive`,
           keywords: ["drive", d3.label.toLowerCase()],
           run: () => {
             $request.set(d3.key);
