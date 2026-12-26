@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+// CI invokes this file explicitly; include the settings contract suite as well.
+import './settings-ui.test.mjs'
 import {
   canResize, clampPaneShare, MIN_PANE, MIN_SHARE, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
 } from '../desktop/layout.mjs'

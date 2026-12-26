@@ -10,7 +10,7 @@ export function settingsDraft(settings = {}) {
   }
 }
 
-export function settingsPatch(draft) {
+export function settingsPatch(draft, sharedReadonly = false) {
   const integer = (value, name, min, max) => {
     if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max)
       throw new Error(`${name} must be an integer from ${min} to ${max}.`)
@@ -21,10 +21,14 @@ export function settingsPatch(draft) {
   if (!generated || Array.isArray(generated) || typeof generated !== 'object' ||
       Object.values(generated).some(v => typeof v !== 'string'))
     throw new Error('Generated files must be a JSON object mapping file names to descriptions.')
-  return { max_entries: integer(draft.max_entries, 'Maximum entries', 50, 20000),
-    trash_days: integer(draft.trash_days, 'Trash days', 1, 365), shared_settings: draft.shared_settings,
+  const patch = { shared_settings: draft.shared_settings,
     single_click_files: draft.single_click_files, single_click_folders: draft.single_click_folders,
     generated_files: generated }
+  if (!(sharedReadonly && draft.shared_settings)) {
+    patch.max_entries = integer(draft.max_entries, 'Maximum entries', 50, 20000)
+    patch.trash_days = integer(draft.trash_days, 'Trash days', 1, 365)
+  }
+  return patch
 }
 
 export function shouldActivate(settings, directory, clickCount) {
