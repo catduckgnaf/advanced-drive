@@ -27,9 +27,9 @@ async function mountSettings(response, options = {}) {
     if (options.getError) throw new Error(options.getError)
     return response
   } }
-  const create = new Function('useState', 'useEffect', 'jsx', 'jsxs', 'useDrives', 'settingsDraft', 'settingsPatch', '$settings', 'Button', 'CONFIG_HINT', 'LocationManager',
+  const create = new Function('useState', 'useEffect', 'jsx', 'jsxs', 'useDrives', 'settingsDraft', 'settingsPatch', '$settings', 'Button', 'CONFIG_HINT', 'LocationManager', 'useLayoutPreferences', 'LayoutControls',
     `${transport}\n${page}\nreturn SettingsPage`)
-  const component = create(useState, useEffect, jsx, jsx, () => ({ drives: [], error: '' }), settingsDraft, settingsPatch, { set() {} }, 'button', '', 'location-manager')
+  const component = create(useState, useEffect, jsx, jsx, () => ({ drives: [], error: '' }), settingsDraft, settingsPatch, { set() {} }, 'button', '', 'location-manager', () => [{}, () => {}, ''], 'layout-controls')
   const render = () => { cursor = 0; return component({ ctx }) }
   render(); mounted = true
   effects.forEach(fn => fn())

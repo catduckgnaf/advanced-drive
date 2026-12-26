@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { layoutPatch, layoutPreferences } from '../desktop/layout.mjs'
 
 const src = await readFile(new URL('../desktop/plugin.src.js', import.meta.url), 'utf8')
-const body = src.slice(src.indexOf('  const search = async () => {'), src.indexOf('  const onKeyDown =', src.indexOf('  const search = async () => {'))
+const body = src.slice(src.indexOf('  const search = async () => {'), src.indexOf('  const onKeyDown =', src.indexOf('  const search = async () => {')))
 
 function harness(isVault = false, path = '') {
   const requests = [], states = [], searchId = { current: 0 }
