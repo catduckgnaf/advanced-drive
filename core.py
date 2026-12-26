@@ -351,6 +351,19 @@ def _holds_hermes_home(root: Root) -> bool:
     return any(_inside(real, Path(os.path.realpath(h))) for h in homes)
 
 
+def check_location(item: Any) -> dict:
+    """Check a proposed location using the same home guard as drive access."""
+    if not isinstance(item, dict) or _kind(item.get("type")) is None:
+        raise DriveError(422, "invalid location type")
+    roots = parse_roots([item])
+    if len(roots) != 1:
+        raise DriveError(422, "enter a valid absolute gateway folder path without ..")
+    root = find_root(roots, roots[0].key)
+    if not root.path.is_dir():
+        raise DriveError(422, "the gateway path does not exist or is not a folder")
+    return {"ok": True}
+
+
 def find_root(roots: list[Root], key: str) -> Root:
     """The drive named ``key``. Every request goes through here, so a files or vault drive that would show a
     Hermes home (``.env``, ``auth.json``) is refused here; the Hermes config drive is the way to those files."""

@@ -98,6 +98,11 @@ def save_settings(body: dict = Body(...)) -> dict:
     return _write(lambda: _core().save_settings(_s(body, "settings")))
 
 
+@router.post("/locations/check")
+def check_location(body: dict = Body(...)) -> dict:
+    return _write(lambda: _core().check_location(body))
+
+
 @router.get("/roots")
 def roots() -> dict:
     return _call(lambda: _core().roots_payload())
