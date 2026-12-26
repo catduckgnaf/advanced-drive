@@ -1491,7 +1491,7 @@ function LocationManager({ ctx, onChange }) {
         jsx(Button, { size: 'sm', disabled: busy || locked || i === 0, onClick: () => move(i, -1), children: '↑' }), ' ',
         jsx(Button, { size: 'sm', disabled: busy || locked || i === roots.length - 1, onClick: () => move(i, 1), children: '↓' }), ' ',
         jsx(Button, { size: 'sm', disabled: busy || locked, onClick: () => { if (window.confirm('Remove this location from the list? Its files will not be touched.')) void persist(roots.filter((_, n) => n !== i)) }, children: 'Remove' }), ' ',
-        jsxs('label', { children: [jsx('input', { type: 'checkbox', role: 'switch', checked: item.mode === 'write', disabled: busy || locked,
+        jsxs('label', { children: [jsx('input', { type: 'checkbox', role: 'switch', checked: item.mode === 'write', disabled: busy || locked || item.type === 'hermes-soul',
           onChange: e => { if (e.target.checked && !confirmWrite(item)) return; const next = roots.slice(); next[i] = editLocation(root, { mode: e.target.checked ? 'write' : 'read' }, OS); void persist(next) } }), ' Read/write'] })
       ] }, i)
     }),
@@ -1500,8 +1500,8 @@ function LocationManager({ ctx, onChange }) {
     editor && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [
       field('label', 'Label'), field('path', 'Folder path on the gateway host'),
       jsxs('label', { children: ['Type', jsx('select', { value: editor.type, onChange: e => update('type', e.target.value), children:
-        ['files', 'vault', 'hermes-config'].map(type => jsx('option', { value: type, children: type }, type)) })] }),
-      jsxs('label', { children: [jsx('input', { type: 'checkbox', checked: editor.mode === 'write', onChange: e => update('mode', e.target.checked ? 'write' : 'read') }), ' Read/write'] }),
+        (editor.type === 'hermes-soul' ? ['files', 'vault', 'hermes-config', 'hermes-soul'] : ['files', 'vault', 'hermes-config']).map(type => jsx('option', { value: type, children: type }, type)) })] }),
+      jsxs('label', { children: [jsx('input', { type: 'checkbox', checked: editor.mode === 'write', disabled: editor.type === 'hermes-soul', onChange: e => update('mode', e.target.checked ? 'write' : 'read') }), ' Read/write'] }),
       field('localPath', 'Path on this computer (optional)'),
       jsx(Button, { type: 'submit', size: 'sm', disabled: busy, children: 'Save location' }),
       jsx(Button, { type: 'button', size: 'sm', disabled: busy, onClick: () => setEditor(null), children: 'Cancel' })
