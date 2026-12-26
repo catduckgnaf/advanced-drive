@@ -1415,6 +1415,7 @@ function LocationManager({ ctx, onChange }) {
   const [editor, setEditor] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [suggestions, setSuggestions] = useState([])
   const load = useCallback(async () => {
     const data = okOrThrow(await ctx.rest('/settings'))
     const raw = Array.isArray(data.settings?.roots) ? data.settings.roots : []
@@ -1425,6 +1426,7 @@ function LocationManager({ ctx, onChange }) {
     $settings.set(data.settings)
   }, [ctx])
   useEffect(() => { load().catch(e => setError(String(e?.message || e))) }, [load])
+  useEffect(() => { ctx.rest('/locations/suggestions').then(okOrThrow).then(data => setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : [])).catch(e => setError(String(e?.message || e))) }, [ctx])
   const persist = async next => {
     setBusy(true); setError('')
     try {
@@ -1434,6 +1436,15 @@ function LocationManager({ ctx, onChange }) {
       return true
     } catch (e) { setError(String(e?.message || e)); return false }
     finally { setBusy(false) }
+  }
+  const addSuggestion = async suggestion => {
+    if (busy || locked || !roots) return
+    const item = { ...suggestion, mode: 'read' }
+    setBusy(true); setError('')
+    try { await post(ctx, '/locations/check', item) }
+    catch (e) { setError(String(e?.message || e)); setBusy(false); return }
+    setBusy(false)
+    await persist([...roots, item])
   }
   const open = index => {
     const original = index == null ? null : roots[index]
@@ -1485,6 +1496,7 @@ function LocationManager({ ctx, onChange }) {
       ] }, i)
     }),
     jsx(Button, { size: 'sm', disabled: busy || locked || !roots, onClick: () => open(null), children: 'Add location' }),
+    suggestions.map(item => jsx(Button, { size: 'sm', disabled: busy || locked || !roots, onClick: () => addSuggestion(item), children: `Add ${item.label}` }, item.path)),
     editor && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [
       field('label', 'Label'), field('path', 'Folder path on the gateway host'),
       jsxs('label', { children: ['Type', jsx('select', { value: editor.type, onChange: e => update('type', e.target.value), children:
