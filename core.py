@@ -569,7 +569,7 @@ SEARCH_MAX_DEPTH = 20
 SEARCH_MAX_SECONDS = 2.0
 
 
-def search_filenames(key: str, query: str = "") -> dict:
+def search_filenames(key: str, query: str = "", path: str = "") -> dict:
     """Search visible names only. Limits are cooperative between filesystem calls."""
     import time
     from . import configdrive, fsops
@@ -579,14 +579,25 @@ def search_filenames(key: str, query: str = "") -> dict:
     query = str(query or "").strip()
     if len(query) > 200:
         raise DriveError(400, "search query too long")
+    _target, path = resolve(root, path)
+    start = path.split("/") if path else []
+    for i, name in enumerate(start):
+        if not configdrive._name_ok(name) or not _shown(root, "/".join(start[:i]), name, True):
+            raise DriveError(404, "not found")
     result = {"root": root.key, "query": query, "entries": [], "partial": False}
-    if not query:
-        return result
     if not fsops.CAN_WRITE or os.scandir not in os.supports_fd:
         raise DriveError(501, "filename search needs POSIX directory APIs")
+    # Check the starting folder even for an empty query; do not follow links or mounts.
+    try:
+        with fsops.Folder(root, start):
+            pass
+    except OSError:
+        raise DriveError(503, "cannot read the folder")
+    if not query:
+        return result
 
     deadline = time.monotonic() + SEARCH_MAX_SECONDS
-    pending = [[]]
+    pending = [start]
     seen = 0
     needle = query.casefold()
     while pending:
@@ -630,7 +641,7 @@ def search_filenames(key: str, query: str = "") -> dict:
                             break
                         result["entries"].append({"name": name, "path": path, "dir": is_dir})
                     if is_dir:
-                        if len(parts) >= SEARCH_MAX_DEPTH:
+                        if len(parts) - len(start) >= SEARCH_MAX_DEPTH:
                             result["partial"] = True
                         else:
                             pending.append(parts + [name])
@@ -639,8 +650,8 @@ def search_filenames(key: str, query: str = "") -> dict:
                     result["partial"] = True
                     break
         except (OSError, DriveError):
-            if not parts:
-                raise DriveError(503, "the drive's folder is not reachable")
+            if parts == start:
+                raise DriveError(503, "the search folder is not reachable")
             result["partial"] = True
     return result
 

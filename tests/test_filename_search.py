@@ -22,6 +22,31 @@ def drive(tmp_path, monkeypatch):
     return root
 
 
+def test_search_scoped_to_folder_and_root_relative(drive, monkeypatch):
+    (drive / "report-outside.txt").write_text("x")
+    (drive / "Docs" / "report-inside.txt").write_text("x")
+    out = core.search_filenames("drive", "report", "Docs")
+    assert {entry["path"] for entry in out["entries"]} == {
+        "Docs/report-inside.txt", "Docs/nested/Report.TXT"}
+    monkeypatch.setattr(core, "SEARCH_MAX_DEPTH", 0)
+    out = core.search_filenames("drive", "report", "Docs")
+    assert [entry["path"] for entry in out["entries"]] == ["Docs/report-inside.txt"]
+    assert out["partial"] is True
+
+
+def test_search_start_rejects_hidden_links_and_bad_paths(drive, tmp_path):
+    (drive / ".private").mkdir()
+    (drive / "secret-folder").mkdir()
+    (drive / core.TRASH).mkdir()
+    (tmp_path / "outside").mkdir()
+    os.symlink(drive / "Docs", drive / "alias")
+    os.symlink(tmp_path / "outside", drive / "escape")
+    for path in (".private", "secret-folder", core.TRASH, "alias", "escape", "../outside", "missing", "Docs/other.txt"):
+        for query in ("report", ""):
+            with pytest.raises(core.DriveError):
+                core.search_filenames("drive", query, path)
+
+
 def test_search_names_recursively_case_insensitive(drive):
     out = core.search_filenames("drive", "report")
     assert out == {"root": "drive", "query": "report", "entries": [
@@ -65,6 +90,8 @@ def test_vault_ignore_and_hermes_home_guard(drive, monkeypatch):
     monkeypatch.setattr(core, "_profile_config", lambda: conf)
     out = core.search_filenames("vault", "report")
     assert [e["path"] for e in out["entries"]] == ["Docs/nested/Report.TXT"]
+    with pytest.raises(core.DriveError):
+        core.search_filenames("vault", "report", "private")
     monkeypatch.setattr(core, "_holds_hermes_home", lambda root: True)
     with pytest.raises(core.DriveError) as err:
         core.search_filenames("vault", "report")
@@ -87,5 +114,8 @@ def test_search_route_and_errors(drive):
     client = TestClient(app)
     response = client.get("/filenames", params={"root": "drive", "q": "report"})
     assert response.status_code == 200 and response.json()["entries"][0]["path"] == "Docs/nested/Report.TXT"
+    response = client.get("/filenames", params={"root": "drive", "q": "report", "path": "Docs/nested"})
+    assert response.status_code == 200 and response.json()["entries"][0]["path"] == "Docs/nested/Report.TXT"
+    assert client.get("/filenames", params={"root": "drive", "q": "report", "path": "Docs/missing"}).status_code == 404
     assert client.get("/filenames", params={"root": "missing", "q": "x"}).status_code == 404
     assert client.get("/filenames", params={"root": "drive", "q": "x" * 201}).status_code == 422
