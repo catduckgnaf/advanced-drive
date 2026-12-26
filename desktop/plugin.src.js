@@ -1511,14 +1511,15 @@ function SettingsPage({ ctx }) {
   const { drives, error } = useDrives(ctx)
   const [draft, setDraft] = useState(null)
   const [source, setSource] = useState('')
+  const [sharedReadonly, setSharedReadonly] = useState(false)
   const [settingsError, setSettingsError] = useState('')
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
   useEffect(() => {
     let active = true
-    ctx.rest('/settings').then(unwrap).then(data => {
+    ctx.rest('/settings').then(okOrThrow).then(data => {
       if (!data?.settings || typeof data.settings !== 'object') throw new Error('Invalid settings response')
-      if (active) { setDraft(settingsDraft(data.settings)); setSource(data.source || ''); $settings.set(data.settings) }
+      if (active) { setDraft(settingsDraft(data.settings)); setSource(data.source || ''); setSharedReadonly(data.shared_readonly === true); $settings.set(data.settings) }
     }).catch(e => { if (active) setSettingsError(String(e?.message || e)) })
     return () => { active = false }
   }, [ctx])
@@ -1528,19 +1529,20 @@ function SettingsPage({ ctx }) {
     if (busy) return
     setSettingsError(''); setSaved(false)
     try {
-      const patch = settingsPatch(draft)
+      const patch = settingsPatch(draft, sharedReadonly)
       setBusy(true)
       await post(ctx, '/settings', { settings: patch })
-      const data = unwrap(await ctx.rest('/settings'))
+      const data = okOrThrow(await ctx.rest('/settings'))
       if (!data?.settings || typeof data.settings !== 'object') throw new Error('Invalid settings response')
-      setDraft(settingsDraft(data.settings)); setSource(data.source || ''); $settings.set(data.settings); setSaved(true)
+      setDraft(settingsDraft(data.settings)); setSource(data.source || ''); setSharedReadonly(data.shared_readonly === true); $settings.set(data.settings); setSaved(true)
     } catch (e) { setSettingsError(String(e?.message || e)) } finally { setBusy(false) }
   }
   const check = (key, label) => jsxs('label', { className: 'adr-check-setting', children: [
     jsx('input', { type: 'checkbox', checked: draft[key], disabled: busy,
       onChange: ev => update(key, ev.target.checked) }), label] }, key)
+  const sharedLocked = sharedReadonly && draft?.shared_settings === true
   const number = (key, label, min, max) => jsxs('label', { children: [label,
-    jsx('input', { className: 'adr-input', type: 'number', min, max, step: 1, value: draft[key], disabled: busy,
+    jsx('input', { className: 'adr-input', type: 'number', min, max, step: 1, value: draft[key], disabled: busy || sharedLocked,
       onChange: ev => update(key, ev.target.value) })] }, key)
   return jsxs('div', { className: 'adr-settings', children: [
     jsx('h3', { children: 'Advanced Drive settings' }),
@@ -1548,9 +1550,10 @@ function SettingsPage({ ctx }) {
     !draft && !settingsError && jsx('p', { children: 'Loading settings…' }),
     draft && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [
       source && jsx('p', { children: `Settings source: ${String(source)}` }),
+      check('shared_settings', 'Use shared settings for drives and limits'),
+      sharedLocked && jsx('p', { children: 'The shared settings file is read-only. Maximum entries and trash retention cannot be changed while sharing is on. Turn sharing off to edit local values.' }),
       number('max_entries', 'Maximum entries per folder (50–20000)', 50, 20000),
       number('trash_days', 'Trash retention in days (1–365)', 1, 365),
-      check('shared_settings', 'Use shared root settings for drives and maximum entries'),
       check('single_click_files', 'Open files with a single click'),
       check('single_click_folders', 'Open folders with a single click'),
       jsx('p', { children: 'Use the icon or right-click an item to select it without opening.' }),

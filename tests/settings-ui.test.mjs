@@ -1,6 +1,125 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { settingsDraft, settingsPatch, shouldActivate } from '../desktop/settings.mjs'
+import { readFile } from 'node:fs/promises'
+
+// Exercise the actual SettingsPage and transport helpers with a tiny hook/JSX host.
+// This avoids a browser dependency while keeping assertions about observable UI and requests.
+async function mountSettings(response, options = {}) {
+  const src = await readFile(new URL('../desktop/plugin.src.js', import.meta.url), 'utf8')
+  const transport = src.slice(src.indexOf('function unwrap('), src.indexOf('const joinRel ='))
+  const page = src.slice(src.indexOf('function SettingsPage('), src.indexOf('\nexport default {'))
+  let slots = [], cursor = 0, effects = [], mounted = false
+  const useState = initial => {
+    const i = cursor++
+    if (!(i in slots)) slots[i] = initial
+    return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value }]
+  }
+  const useEffect = fn => { if (!mounted) effects.push(fn) }
+  const jsx = (type, props) => ({ type, props })
+  const calls = []
+  const ctx = { rest: async (path, init) => {
+    calls.push({ path, init })
+    if (init?.method === 'POST') {
+      if (options.postError) throw new Error(options.postError)
+      return options.postResponse ?? { ok: true }
+    }
+    if (options.getError) throw new Error(options.getError)
+    return response
+  } }
+  const create = new Function('useState', 'useEffect', 'jsx', 'jsxs', 'useDrives', 'settingsDraft', 'settingsPatch', '$settings', 'Button', 'CONFIG_HINT',
+    `${transport}\n${page}\nreturn SettingsPage`)
+  const component = create(useState, useEffect, jsx, jsx, () => ({ drives: [], error: '' }), settingsDraft, settingsPatch, { set() {} }, 'button', '')
+  const render = () => { cursor = 0; return component({ ctx }) }
+  render(); mounted = true
+  effects.forEach(fn => fn())
+  await new Promise(resolve => setImmediate(resolve))
+  return { render, calls }
+}
+
+function nodes(tree) {
+  if (!tree || typeof tree !== 'object') return []
+  return [tree, ...[].concat(tree.props?.children ?? []).flatMap(nodes)]
+}
+function text(tree) {
+  if (tree == null || typeof tree === 'boolean') return ''
+  if (typeof tree !== 'object') return String(tree)
+  return [].concat(tree.props?.children ?? []).map(text).join(' ')
+}
+function field(tree, prefix) {
+  const label = nodes(tree).find(n => n.type === 'label' && text(n).includes(prefix))
+  assert.ok(label, `missing ${prefix} label`)
+  const input = nodes(label).find(n => n.type === 'input')
+  assert.ok(input, `missing ${prefix} input`)
+  return input
+}
+async function submit(tree) {
+  const form = nodes(tree).find(n => n.type === 'form')
+  assert.ok(form, 'settings form is present')
+  await form.props.onSubmit({ preventDefault() {} })
+}
+const sharedResponse = (sharing = true, readonly = true) => ({
+  settings: { max_entries: 3456, trash_days: 22, shared_settings: sharing,
+    single_click_files: false, single_click_folders: false, generated_files: {} },
+  source: 'Shared configuration at /srv/drive.yaml', shared_readonly: readonly
+})
+
+test('settings load shows the descriptive source and save wraps the patch for the backend', async () => {
+  const app = await mountSettings(sharedResponse(false, false))
+  assert.match(text(app.render()), /Shared configuration at \/srv\/drive\.yaml/)
+  field(app.render(), 'Maximum entries').props.onChange({ target: { value: '4000' } })
+  await submit(app.render())
+  assert.deepEqual(app.calls.map(c => [c.path, c.init?.method ?? 'GET']), [
+    ['/settings', 'GET'], ['/settings', 'POST'], ['/settings', 'GET']
+  ])
+  assert.deepEqual(app.calls[1].init.body, { settings: {
+    max_entries: 4000, trash_days: 22, shared_settings: false,
+    single_click_files: false, single_click_folders: false, generated_files: {}
+  } })
+  assert.match(text(app.render()), /Settings saved/)
+})
+
+test('shared read-only settings disable protected controls and omit them from the patch', async () => {
+  const app = await mountSettings(sharedResponse())
+  let tree = app.render()
+  assert.equal(field(tree, 'Maximum entries').props.disabled, true)
+  assert.equal(field(tree, 'Trash retention').props.disabled, true)
+  assert.match(text(tree), /read.only/i)
+  field(tree, 'Open files').props.onChange({ target: { checked: true } })
+  await submit(app.render())
+  const patch = app.calls[1].init.body.settings
+  assert.equal(Object.hasOwn(patch, 'max_entries'), false)
+  assert.equal(Object.hasOwn(patch, 'trash_days'), false)
+  assert.equal(patch.single_click_files, true)
+})
+
+test('turning sharing off makes both values editable even when the shared file is read-only', async () => {
+  const app = await mountSettings(sharedResponse())
+  field(app.render(), 'Use shared').props.onChange({ target: { checked: false } })
+  let tree = app.render()
+  assert.equal(field(tree, 'Maximum entries').props.disabled, false)
+  assert.equal(field(tree, 'Trash retention').props.disabled, false)
+  field(tree, 'Maximum entries').props.onChange({ target: { value: '5000' } })
+  field(app.render(), 'Trash retention').props.onChange({ target: { value: '10' } })
+  await submit(app.render())
+  assert.equal(app.calls[1].init.body.settings.shared_settings, false)
+  assert.equal(app.calls[1].init.body.settings.max_entries, 5000)
+  assert.equal(app.calls[1].init.body.settings.trash_days, 10)
+})
+
+test('backend load and save errors are visible and never reported as saved', async () => {
+  const failedLoad = await mountSettings(null, { getError: 'backend unavailable' })
+  assert.match(text(failedLoad.render()), /backend unavailable/)
+  assert.ok(nodes(failedLoad.render()).some(n => n.props?.role === 'alert'))
+  const failedSave = await mountSettings(sharedResponse(false, false), {
+    postResponse: { ok: false, code: 'invalid', message: 'Settings rejected by backend' }
+  })
+  await submit(failedSave.render())
+  assert.match(text(failedSave.render()), /Settings rejected by backend/)
+  assert.ok(nodes(failedSave.render()).some(n => n.props?.role === 'alert'))
+  assert.doesNotMatch(text(failedSave.render()), /Settings saved/)
+  assert.equal(failedSave.calls.length, 2, 'failed POST must not trigger a refresh')
+})
 
 test('single click is opt-in separately for files and folders', () => {
   assert.equal(shouldActivate({}, false, 1), false)
