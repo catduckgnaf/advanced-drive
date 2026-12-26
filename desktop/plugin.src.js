@@ -1424,7 +1424,7 @@ function LocationManager({ ctx, onChange }) {
   const persist = async next => {
     setBusy(true); setError('')
     try {
-      await post(ctx, '/settings', { settings: { roots: next } })
+      await post(ctx, '/settings', { settings: { roots: next }, expected_roots: roots })
       await load()
       if (onChange) await onChange()
       return true

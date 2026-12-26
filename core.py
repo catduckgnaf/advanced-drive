@@ -147,7 +147,7 @@ def settings_payload() -> dict:
             "source": "Shared root profile" if shared else "Active profile"}
 
 
-def save_settings(changes: Any) -> dict:
+def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     """Apply a validated partial update to the active profile in one Hermes config transaction."""
     allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files"}
     if not isinstance(changes, dict) or not changes or set(changes) - allowed:
@@ -176,6 +176,8 @@ def save_settings(changes: Any) -> dict:
             if sharing and profile_home() != root_home() and set(changes) & {"roots", "max_entries", "trash_days"}:
                 raise DriveError(403, "shared settings are read-only in a profile; disable sharing or edit the root profile")
             if "roots" in changes:
+                if expected_roots is not None and local.get("roots", []) != expected_roots:
+                    raise DriveError(409, "locations changed in another session; reload and try again")
                 roots = changes["roots"]
                 if not isinstance(roots, list) or len(roots) > MAX_ROOTS:
                     raise DriveError(422, f"roots must be a list of at most {MAX_ROOTS} drives")
