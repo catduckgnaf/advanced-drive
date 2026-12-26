@@ -1,8 +1,8 @@
 ![advanced-drive](assets/catalog-banner.png)
 
-# Drive
+# Advanced Drive
 
-Your drives as their own page in Hermes Desktop: a Google Drive mirror, a NAS share, an Obsidian vault, any folder on the machine that runs the gateway, and the active profile's own Hermes config files. It sits in the sidebar as **Drive** (route `/advanced-drive`).
+Your drives as their own page in Hermes Desktop: a Google Drive mirror, a NAS share, an Obsidian vault, any folder on the machine that runs the gateway, and the active profile's own Hermes config files. It sits in the sidebar as **Advanced Drive** (route `/advanced-drive`).
 
 The agent can already read those folders. This lets me see them, change them when I say a drive may be changed, and hand the agent a path without typing it.
 
@@ -68,7 +68,7 @@ Needs Hermes Agent and Hermes Desktop 1.0 or newer.
 
 3. **Desktop half.** When Desktop runs on a different machine than the gateway, install the page there too: **Hermes Market → Plugins → Install from Git**, enter `catduckgnaf/hermes-drive-pane`, keep the Desktop target checked, then switch it on under **Plugins** (it ships switched off).
 
-**Drive** appears in the sidebar.
+**Advanced Drive** appears in the sidebar.
 
 ### Updating
 
@@ -76,6 +76,8 @@ Needs Hermes Agent and Hermes Desktop 1.0 or newer.
 - **Desktop half:** Desktop has no Update button for pages installed from Git. Run **Install from Git** again with the same repository and check **force reinstall**.
 
 ## Configure
+
+The Advanced Drive settings page changes the active profile's entry cap, trash retention, generated file list, shared settings, and optional single-click behavior. Both single-click options are off by default; use an item icon or right-click to select without opening. With shared settings enabled in a named profile, drives, entry cap, and trash retention come from the root profile and cannot be edited there. Other settings remain local.
 
 Per profile, under `plugins.entries.advanced-drive.settings` in that profile's `config.yaml`, or `hermes -p <profile> plugins config advanced-drive`:
 

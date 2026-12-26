@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Rename the visible page and plugin to Advanced Drive without changing its ID or route.
+- Configure profile settings in the plugin settings page. Shared drive settings remain read-only in named profiles.
+- Optionally open files or folders with one click. Both options default to off; item icons and right-click still select without opening.
+
 ## 0.2.4
 
 - **Word previews never render embedded HTML.** `docx-preview` puts it in an iframe without a sandbox, so it is turned off.

@@ -84,6 +84,16 @@ def test_generated_files_string_map_round_trip(env):
     assert client.get("/settings").json()["settings"]["generated_files"] == value
 
 
+def test_unrelated_legacy_config_is_not_normalized(env):
+    _, profile, client = env
+    write_config(profile, config({"future": 3}, max_turns=27, model="example"))
+    before = core.yaml_load(profile)
+    assert post(client, {"single_click_files": True})["ok"] is True
+    after = core.yaml_load(profile)
+    assert after["max_turns"] == before["max_turns"]
+    assert after["model"] == before["model"]
+
+
 def test_drive_update_preserves_unknown_fields(env):
     _, profile, client = env
     write_config(profile, config({"future": 3, "roots": [

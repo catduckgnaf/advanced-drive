@@ -216,7 +216,10 @@ def save_settings(changes: Any) -> dict:
                     raise DriveError(422, f"configuration field {key} must be a mapping")
                 node = node[key]
             node.update(changes)
-            config_mod.save_config(raw, strip_defaults=False)
+            config_path = config_mod.get_config_path()
+            config_mod.atomic_config_replace(config_path, raw)
+            config_mod._secure_file(config_path)
+            config_mod._RAW_CONFIG_CACHE.pop(str(config_path), None)
     except DriveError:
         raise
     except Exception as exc:

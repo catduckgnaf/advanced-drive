@@ -1,5 +1,5 @@
 name: advanced-drive
-label: Drive
+label: Advanced Drive
 kind: standalone
 version: 0.2.4
 author: catduck
@@ -47,6 +47,16 @@ config_schema:
       Extra files the Hermes config drive opens read-only, as {"file name": "what to edit instead"}. SOUL.md and
       a profile's model-fleet-policy.yaml are always read-only there.
     default: {}
+  single_click_files:
+    type: boolean
+    label: Open files with one click
+    description: Open a file with one click instead of two.
+    default: false
+  single_click_folders:
+    type: boolean
+    label: Open folders with one click
+    description: Open a folder with one click instead of two.
+    default: false
   shared_settings:
     type: boolean
     label: Use the root profile's drives
