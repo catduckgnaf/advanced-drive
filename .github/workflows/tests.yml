@@ -32,7 +32,14 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
-          git diff --exit-code -- desktop/plugin.js
+      - name: Upload rebuilt Desktop bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-plugin-${{ matrix.hermes }}
+          path: hermes-advanced-drive/desktop/plugin.js
+      - name: Verify committed Desktop bundle
+        working-directory: hermes-advanced-drive
+        run: git diff --exit-code -- desktop/plugin.js
       - name: Check Desktop plugin syntax and bundle
         working-directory: hermes-advanced-drive
         run: |

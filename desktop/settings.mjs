@@ -38,14 +38,17 @@ export function editLocation(original, changes, platform) {
     if (Object.hasOwn(changes, field)) result[field] = changes[field]
   }
   if (Object.hasOwn(changes, 'localPath')) {
-    const local = { ...(original?.local || {}) }
-    const mapping = { ...(local[platform] || {}) }
+    const previous = original?.local
+    const local = typeof previous === 'string'
+      ? Object.fromEntries(['windows', 'macos', 'linux'].map(os => [os, previous]))
+      : { ...(previous || {}) }
+    const current = local[platform]
+    const mapping = typeof current === 'string' ? { '': current } : { ...(current || {}) }
     if (changes.localPath) mapping[''] = changes.localPath
     else delete mapping['']
     if (Object.keys(mapping).length) local[platform] = mapping
     else delete local[platform]
-    if (Object.keys(local).length) result.local = local
-    else delete result.local
+    result.local = local
   }
   return result
 }
