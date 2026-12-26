@@ -20,6 +20,11 @@ test('editing a string local mapping preserves other platforms and clearing remo
   assert.deepEqual(editLocation({ path: '/docs', local: { linux: '/old' } }, { localPath: '' }, 'linux').local, {})
 })
 
+test('editing a legacy path string retains its path and defaults to read', () => {
+  assert.deepEqual(editLocation('/docs', { label: 'Documents' }, 'linux'),
+    { path: '/docs', label: 'Documents', mode: 'read' })
+})
+
 test('new locations default to read and do not implicitly add local mappings', () => {
   assert.deepEqual(editLocation(null, { label: 'Docs', path: '/docs', type: 'files' }, 'linux'),
     { label: 'Docs', path: '/docs', type: 'files', mode: 'read' })
