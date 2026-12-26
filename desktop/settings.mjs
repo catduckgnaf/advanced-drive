@@ -33,7 +33,9 @@ export function settingsPatch(draft, sharedReadonly = false) {
 
 // Update only fields exposed by the editor, retaining all other configuration.
 export function editLocation(original, changes, platform) {
-  const result = original ? { ...original } : { mode: 'read' }
+  const result = typeof original === 'string'
+    ? { path: original, mode: 'read' }
+    : original ? { ...original } : { mode: 'read' }
   for (const field of ['label', 'path', 'type', 'mode']) {
     if (Object.hasOwn(changes, field)) result[field] = changes[field]
   }
