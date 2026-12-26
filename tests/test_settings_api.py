@@ -105,6 +105,30 @@ def test_drive_update_preserves_unknown_fields(env):
     assert saved["roots"][0]["future"] == {"flag": 1}
 
 
+@pytest.mark.parametrize("stored, updated", [
+    ({"key": "docs", "path": "/srv/docs"}, {"path": "/srv/docs"}),
+    ({"path": "/srv/docs"}, {"key": "docs", "path": "/srv/docs"}),
+])
+def test_drive_update_matches_path_when_keys_differ(env, stored, updated):
+    _, profile, client = env
+    write_config(profile, config({"roots": [{**stored, "future": {"flag": 1}}]}))
+    assert post(client, {"roots": [{**updated, "label": "Docs"}]})["ok"] is True
+    saved = core._entry_settings(core.yaml_load(profile))["roots"][0]
+    assert saved["future"] == {"flag": 1}
+
+
+def test_drive_update_rejects_conflicting_key_and_path_matches(env):
+    _, profile, client = env
+    write_config(profile, config({"roots": [
+        {"key": "one", "path": "/srv/one", "future": 1},
+        {"key": "two", "path": "/srv/two", "future": 2},
+    ]}))
+    before = profile.read_bytes()
+    result = post(client, {"roots": [{"key": "one", "path": "/srv/two"}]})
+    assert result["ok"] is False and result["status"] == 422
+    assert profile.read_bytes() == before
+
+
 def test_named_profile_shared_settings_are_readonly(env):
     root, profile, client = env
     write_config(profile, config({"shared_settings": True, "max_entries": 100,
