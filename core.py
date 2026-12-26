@@ -422,6 +422,10 @@ def check_location(item: Any) -> dict:
     """Check a proposed location using the same home guard as drive access."""
     if not isinstance(item, dict) or _kind(item.get("type")) is None:
         raise DriveError(422, "invalid location type")
+    if _kind(item.get("type")) == "hermes-config":
+        submitted = str(item.get("path") or "").strip()
+        if submitted and submitted != str(profile_home()):
+            raise DriveError(422, "Hermes config uses the active profile home; leave the path blank or enter that exact path")
     roots = parse_roots([item])
     if len(roots) != 1:
         raise DriveError(422, "enter a valid absolute gateway folder path without ..")
