@@ -15,10 +15,12 @@ Settings are per profile, read on every call through ``get_hermes_home()`` / ``l
 from __future__ import annotations
 
 import base64
+import contextvars
 import logging
 import os
 import re
 import stat as stat_mod
+import threading
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, Optional
 
@@ -36,7 +38,8 @@ PREVIEW_TYPES = {
 DEFAULT_TRASH_DAYS = 30
 DEFAULTS: dict[str, Any] = {"roots": [], "max_entries": DEFAULT_MAX_ENTRIES, "shared_settings": False,
                             "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {},
-                            "single_click_files": False, "single_click_folders": False}
+                            "single_click_files": False, "single_click_folders": False,
+                            "browser_layout": "stacked", "viewer_layout": "beside"}
 MODES = ("read", "write")
 TYPES = ("files", "vault", "hermes-config", "hermes-soul")
 TYPE_ALIASES = {"": "files", "folder": "files", "obsidian": "vault", "config": "hermes-config",
@@ -157,12 +160,16 @@ def settings_payload() -> dict:
 
 def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     """Apply a validated partial update to the active profile in one Hermes config transaction."""
-    allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files"}
+    allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files", "browser_layout", "viewer_layout"}
     if not isinstance(changes, dict) or not changes or set(changes) - allowed:
         raise DriveError(422, "expected a non-empty settings object with known fields")
     for key in ("shared_settings", "single_click_files", "single_click_folders"):
         if key in changes and type(changes[key]) is not bool:
             raise DriveError(422, f"{key} must be a boolean")
+    for key, values in (("browser_layout", ("stacked", "side-by-side")),
+                        ("viewer_layout", ("beside", "below"))):
+        if key in changes and changes[key] not in values:
+            raise DriveError(422, f"{key} must be one of: {', '.join(values)}")
     for key, low, high in (("max_entries", 50, 20000), ("trash_days", 1, 365)):
         if key in changes and (type(changes[key]) is not int or not low <= changes[key] <= high):
             raise DriveError(422, f"{key} must be an integer from {low} to {high}")
@@ -560,6 +567,226 @@ def root_status(key: str) -> dict:
     except OSError:
         ok = False
     return {"key": r.key, "root": r.path.as_posix(), "exists": ok}
+
+
+# Filename search is deliberately independent of the vault's content search.
+SEARCH_MAX_RESULTS = 200
+SEARCH_MAX_ENTRIES = 10000
+SEARCH_MAX_DEPTH = 20
+SEARCH_MAX_START_DEPTH = 256
+SEARCH_MAX_SECONDS = 2.0
+SEARCH_GRACE_SECONDS = 0.5   # lets a walk that noticed its deadline hand back its own answer
+SEARCH_MAX_ACTIVE = 4        # search threads alive at once, stuck ones included
+SEARCH_MAX_PER_DRIVE = 2
+_search_lock = threading.Lock()
+_search_active: dict[str, int] = {}
+
+
+def _search_mount_id(fd: int) -> int:
+    """Linux mount identity of an open descriptor, including bind mounts.
+
+    Fail closed if procfs or its mnt_id field is unavailable. Mount IDs are
+    compared only while the root and candidate descriptors remain open.
+    """
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii", errors="replace") as info:
+        for line in info:
+            if line.startswith("mnt_id:"):
+                value = line.partition(":")[2].strip()
+                if value.isascii() and value.isdecimal():
+                    return int(value)
+                break
+    raise OSError("mount identity unavailable")
+
+
+def _search_release(key: str) -> None:
+    with _search_lock:
+        _search_active[key] -= 1
+        if not _search_active[key]:
+            del _search_active[key]
+
+
+def search_filenames(key: str, query: str = "", path: str = "") -> dict:
+    """Search visible names only. A filesystem call on a dead network mount may never return, so the walk runs
+    on its own thread and the answer comes back on time as ``partial``. A stuck walk keeps its slot until the
+    call returns, so hung mounts cannot pile up threads."""
+    with _search_lock:
+        if sum(_search_active.values()) >= SEARCH_MAX_ACTIVE or _search_active.get(key, 0) >= SEARCH_MAX_PER_DRIVE:
+            raise DriveError(429, "filename search is busy; try again shortly")
+        _search_active[key] = _search_active.get(key, 0) + 1
+    result = {"root": key, "query": str(query or "").strip(), "entries": [], "partial": False}
+    done, cancel, failure = threading.Event(), threading.Event(), []
+    context = contextvars.copy_context()   # the request's profile (HERMES_HOME) follows the walk
+
+    def work() -> None:
+        try:
+            context.run(_walk_filenames, key, path, result, cancel)
+        except BaseException as exc:
+            failure.append(exc)
+        finally:
+            _search_release(key)
+            done.set()
+
+    try:
+        threading.Thread(target=work, daemon=True, name="advanced-drive-search").start()
+    except RuntimeError:
+        _search_release(key)
+        raise DriveError(503, "cannot start a filename search")
+    if not done.wait(SEARCH_MAX_SECONDS + SEARCH_GRACE_SECONDS):
+        cancel.set()
+        return {**result, "entries": list(result["entries"]), "partial": True}
+    if failure:
+        raise failure[0]
+    return result
+
+
+def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) -> None:
+    """Fill ``result``. Limits here are checked between filesystem calls."""
+    import time
+    from . import configdrive, fsops
+
+    deadline = time.monotonic() + SEARCH_MAX_SECONDS
+    roots, _cap = config()
+    root = find_root(roots, key)
+    query = result["query"]
+    if len(query) > 200:
+        raise DriveError(400, "search query too long")
+    path = clean_rel(path)
+    start = path.split("/") if path else []
+    # Bound path resolution independently from recursion below the open folder.
+    if len(start) > SEARCH_MAX_START_DEPTH:
+        raise DriveError(400, "search start path too deep")
+    if start and start[0] == TRASH:
+        raise DriveError(404, "not found")
+    for i, name in enumerate(start):
+        if not configdrive._name_ok(name):
+            raise DriveError(404, "search leaves out hidden and credential-named folders")
+        if not _shown(root, "/".join(start[:i]), name, True):
+            raise DriveError(404, "not found")
+    import sys
+    if (not fsops.CAN_WRITE or os.scandir not in os.supports_fd
+            or sys.platform != "linux" or not hasattr(os, "O_PATH")):
+        raise DriveError(501, "filename search needs Linux directory and mount APIs")
+    if time.monotonic() >= deadline:
+        result["partial"] = True
+        return
+
+    # Pin the root before validating it again. Never reopen its pathname during
+    # traversal: it may be replaced with a symlink after the initial guard.
+    with fsops.Folder(root, []) as pinned:
+        try:
+            root_mount = _search_mount_id(pinned.fd)
+        except (OSError, ValueError, UnicodeError):
+            raise DriveError(503, "cannot validate the drive mount")
+        if root.kind not in ("hermes-config", "hermes-soul"):
+            fd_path = Path(f"/proc/self/fd/{pinned.fd}")
+            try:
+                if not os.path.samefile(fd_path, root.path):
+                    raise DriveError(503, "the drive changed during search")
+                if _holds_hermes_home(root._replace(path=fd_path)):
+                    raise DriveError(403, "this drive contains the Hermes home folder")
+                if not os.path.samefile(fd_path, root.path):
+                    raise DriveError(503, "the drive changed during search")
+            except OSError:
+                raise DriveError(503, "cannot validate the drive folder")
+
+        def open_parts(parts):
+            fd = os.dup(pinned.fd)
+            try:
+                for name in parts:
+                    if cancel.is_set() or time.monotonic() >= deadline:
+                        raise TimeoutError
+                    nxt = os.open(name, fsops._DIR | fsops._NOFOLLOW, dir_fd=fd)
+                    os.close(fd)
+                    fd = nxt
+                    if os.fstat(fd).st_dev != pinned.dev or _search_mount_id(fd) != root_mount:
+                        raise OSError("another filesystem or mount is on that path")
+                return fd
+            except BaseException:
+                os.close(fd)
+                raise
+
+        try:
+            start_fd = open_parts(start)
+            os.close(start_fd)
+        except TimeoutError:
+            result["partial"] = True
+            return
+        except FileNotFoundError:
+            raise DriveError(404, "no such folder")
+        except OSError:
+            raise DriveError(503, "cannot read the folder")
+        if not query:
+            return
+
+        pending = [start]
+        seen = 0
+        full = False   # set only when a cap made us drop an entry or a match
+        needle = query.casefold()
+        while pending and not full:
+            if cancel.is_set() or time.monotonic() >= deadline:
+                result["partial"] = True
+                break
+            parts = pending.pop()
+            rel = "/".join(parts)
+            try:
+                fd = open_parts(parts)
+                try:
+                    with os.scandir(fd) as entries:
+                        for entry in entries:
+                            if seen >= SEARCH_MAX_ENTRIES or cancel.is_set() or time.monotonic() >= deadline:
+                                result["partial"] = full = True
+                                break
+                            seen += 1
+                            name = entry.name
+                            if not configdrive._name_ok(name):
+                                continue
+                            try:
+                                # O_PATH avoids opening file contents or triggering special
+                                # files; the descriptor pins the mount being checked.
+                                child_fd = os.open(name, os.O_PATH | fsops._NOFOLLOW, dir_fd=fd)
+                                try:
+                                    st = os.fstat(child_fd)
+                                    same_mount = _search_mount_id(child_fd) == root_mount
+                                finally:
+                                    os.close(child_fd)
+                            except OSError:
+                                result["partial"] = True
+                                continue
+                            if not same_mount:
+                                result["partial"] = True
+                                continue
+                            if stat_mod.S_ISLNK(st.st_mode):
+                                continue
+                            is_dir = stat_mod.S_ISDIR(st.st_mode)
+                            if not is_dir and not stat_mod.S_ISREG(st.st_mode):
+                                continue
+                            if root.kind == "hermes-soul" and st.st_nlink != 1:
+                                continue
+                            if not _shown(root, rel, name, is_dir):
+                                continue
+                            if is_dir and st.st_dev != pinned.dev:
+                                result["partial"] = True
+                                continue
+                            child = f"{rel}/{name}" if rel else name
+                            if needle in name.casefold():
+                                if len(result["entries"]) >= SEARCH_MAX_RESULTS:
+                                    result["partial"] = full = True
+                                    break
+                                result["entries"].append({"name": name, "path": child, "dir": is_dir})
+                            if is_dir:
+                                if len(parts) - len(start) >= SEARCH_MAX_DEPTH:
+                                    result["partial"] = True
+                                else:
+                                    pending.append(parts + [name])
+                finally:
+                    os.close(fd)
+            except TimeoutError:
+                result["partial"] = True
+                break
+            except (OSError, DriveError):
+                if parts == start:
+                    raise DriveError(503, "the search folder is not reachable")
+                result["partial"] = True
 
 
 def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:

@@ -4,10 +4,18 @@ import test from 'node:test'
 // CI invokes this file explicitly; include the settings contract suite as well.
 import './settings-ui.test.mjs'
 import {
-  canResize, clampPaneShare, MIN_PANE, MIN_SHARE, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
+  canResize, clampPaneShare, layoutPatch, layoutPreferences, MIN_PANE, MIN_SHARE, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
 } from '../desktop/layout.mjs'
 
 const read = rel => readFile(new URL(rel, import.meta.url), 'utf8')
+
+test('layout settings default safely and encode valid choices', () => {
+  assert.deepEqual(layoutPreferences(), { browsers: 'stacked', viewer: 'beside' })
+  assert.deepEqual(layoutPreferences({ browser_layout: 'side-by-side', viewer_layout: 'below' }), { browsers: 'side-by-side', viewer: 'below' })
+  assert.deepEqual(layoutPatch('browsers', 'side-by-side'), { browser_layout: 'side-by-side' })
+  assert.deepEqual(layoutPatch('viewer', 'below'), { viewer_layout: 'below' })
+  assert.throws(() => layoutPatch('viewer', 'invalid'))
+})
 
 test('collapsing toggles a drive without touching the others or the input', () => {
   const before = ['a']
@@ -39,6 +47,32 @@ test('dragging a divider trades space only between its two sections and keeps a 
   assert.equal(pinned[0], MIN_SHARE)
   assert.ok(Math.abs(pinned[0] + pinned[1] - 0.7) < 1e-9)
   assert.deepEqual(w, [0.4, 0.3, 0.3])
+})
+
+test('small pairs share their available weight without producing negative sizes', () => {
+  const weights = [0.95, 0.02, 0.03]
+  for (const ratio of [-1, 0, 0.5, 1, 2, NaN]) {
+    const moved = resizePair(weights, 1, ratio)
+    assert.equal(moved[0], weights[0])
+    assert.ok(moved[1] > 0 && moved[2] > 0)
+    assert.ok(Math.abs(moved[1] - 0.025) < 1e-9)
+    assert.ok(Math.abs(moved[1] + moved[2] - 0.05) < 1e-9)
+  }
+  assert.deepEqual(weights, [0.95, 0.02, 0.03])
+})
+
+test('pairs at or above twice the minimum preserve the normal clamp', () => {
+  for (const pair of [2 * MIN_SHARE, 0.3]) {
+    const weights = [pair / 2, pair / 2, 1 - pair]
+    const left = resizePair(weights, 0, 0)
+    const right = resizePair(weights, 0, 1)
+    assert.ok(Math.abs(left[0] - MIN_SHARE) < 1e-9)
+    assert.ok(Math.abs(right[1] - MIN_SHARE) < 1e-9)
+    assert.ok(Math.abs(left[0] + left[1] - pair) < 1e-9)
+    assert.ok(Math.abs(right[0] + right[1] - pair) < 1e-9)
+    assert.equal(left[2], weights[2])
+    assert.equal(right[2], weights[2])
+  }
 })
 
 test('stored section sizes fall back to even when unusable', () => {
@@ -90,6 +124,18 @@ test('the page wires collapse and split controls to the layout helpers', async (
   assert.match(src, /'aria-expanded': !collapsed/)
   assert.match(src, /children: isSplit \? 'Unsplit' : 'Split'/)
   assert.match(src, /'aria-orientation': vertical \? 'vertical' : 'horizontal'/)
+})
+
+test('layout preferences and viewer divider are available in page and settings', async () => {
+  const src = await read('../desktop/plugin.src.js')
+  assert.doesNotMatch(src, /ctx\.storage\.(?:get|set)\('layout:/)
+  assert.match(src, /layoutPreferences\(data\.settings\)/)
+  assert.match(src, /post\(ctx, '\/settings', \{ settings: patch \}\)/)
+  assert.match(src, /ctx\.storage\.set\('viewer-share', next\)/)
+  assert.match(src, /setViewerShare\(0\.46\)/)
+  assert.match(src, /vertical: horizontal, fixed: !canResize/)
+  assert.match(src, /vertical: layout\.viewer !== 'below', onDrag: resizeViewer/)
+  assert.equal((src.match(/jsx\(LayoutControls, \{ layout, update: updateLayout \}\)/g) || []).length, 2)
 })
 
 test('the built plugin carries the layout helpers and the Advanced Drive name', async () => {

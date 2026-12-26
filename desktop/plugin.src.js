@@ -15,7 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import {
-  canResize, clampPaneShare, evenWeights, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
+  canResize, clampPaneShare, evenWeights, layoutPatch, layoutPreferences, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
 } from './layout.mjs'
 // Document renderers, pinned in package.json and bundled into desktop/plugin.js by scripts/build-preview.mjs.
 import { renderAsync as renderDocx } from 'docx-preview'
@@ -72,6 +72,12 @@ const CSS = `
 .adr-pane{min-width:0;min-height:0;display:flex;flex-direction:column}
 .adr-pane-tag{flex-shrink:0;padding:4px 14px;font-size:11px;color:var(--ui-text-quaternary);border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-stack{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.adr-stack[data-layout=side-by-side]{flex-direction:row}
+.adr-stack[data-layout=side-by-side] .adr-sec{min-width:0}
+.adr-layout-controls{display:flex;flex-wrap:wrap;gap:6px;padding:6px 10px;border-bottom:1px solid var(--ui-stroke-secondary)}
+.adr-layout-controls label{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--ui-text-secondary)}
+.adr-layout-controls select{font:inherit;color:var(--ui-text-primary);background:var(--ui-bg-secondary);border:1px solid var(--ui-stroke-secondary);border-radius:4px}
+.adr-work[data-viewer=below]{flex-direction:column}
 .adr-vdiv{flex-shrink:0;width:7px;cursor:col-resize;touch-action:none;display:flex;justify-content:center}
 .adr-vdiv>div{height:100%;width:1px;background:var(--ui-stroke-secondary);transition:background 120ms,width 120ms}
 .adr-vdiv[data-hot=true]>div{width:2px;background:var(--ui-accent)}
@@ -91,6 +97,7 @@ const CSS = `
 .adr-sep{color:var(--ui-text-quaternary)}
 .adr-filter{width:150px;font:inherit;font-size:12px;padding:3px 8px;border-radius:6px;border:1px solid var(--ui-stroke-secondary);background:transparent;color:inherit;outline:none}
 .adr-filter:focus{border-color:var(--ui-accent)}
+.adr-search{width:170px;border-radius:999px;border-color:var(--ui-accent);background:var(--ui-bg-secondary)}
 .adr-tog{font-size:12px;padding:2px 6px;border-radius:5px;cursor:pointer;color:var(--ui-text-quaternary);user-select:none}
 .adr-tog:hover{background:var(--ui-bg-secondary)}
 .adr-tog[data-on=true]{color:var(--ui-accent)}
@@ -123,7 +130,10 @@ const CSS = `
 .adr-mi[aria-disabled=true]:hover{background:transparent}
 .adr-msep{height:1px;margin:4px 6px;background:var(--ui-stroke-secondary)}
 .adr-work{flex:1;min-height:0;display:flex}
-.adr-prev{width:46%;min-width:320px;flex-shrink:0;border-left:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;min-height:0}
+.adr-prev{width:100%;height:100%;min-width:0;box-sizing:border-box;flex-shrink:0;border-left:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;min-height:0}
+.adr-viewer-slot{min-width:0;min-height:0;overflow:hidden}
+.adr-work[data-viewer=beside]>.adr-viewer-slot{min-width:320px}
+.adr-viewer-slot>.adr-prev{border-left:0}
 .adr-prev-head{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-prev-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .adr-prev-body{flex:1;min-height:0;overflow:auto}
@@ -428,7 +438,7 @@ function Divider({ onDrag, onReset, vertical = false, fixed = false }) {
     bar.addEventListener('pointercancel', done)
   }
   // Next to a collapsed section there is nothing to trade space with: a plain rule.
-  if (fixed) return jsx('div', { className: 'adr-div', 'data-fixed': true, children: jsx('div', {}) })
+  if (fixed) return jsx('div', { className: vertical ? 'adr-vdiv' : 'adr-div', 'data-fixed': true, children: jsx('div', {}) })
   return jsx('div', { className: vertical ? 'adr-vdiv' : 'adr-div', 'data-hot': hot, role: 'separator',
     'aria-orientation': vertical ? 'vertical' : 'horizontal', title: 'Drag to resize, double-click to reset',
     onPointerDown, onDoubleClick: onReset, onMouseEnter: () => setHot(true),
@@ -1080,12 +1090,13 @@ function fileOps(ctx, drive, { onPreview, path, setSel }) {
 /** One drive's browser: breadcrumbs, filter, hidden toggle, a listing with size and date, a selection bar. The
  *  header folds the section away, and moves it to the other side of a split view. A write drive adds new file,
  *  new folder, upload (also by dropping files on the listing) and its trash, and rename, move, copy, edit and
- *  delete on each item. A vault drive's filter box searches every note on Enter. */
+ *  delete on each item. Filename search spans the current folder; vault search spans the drive. Filter only narrows the current folder. */
 function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide }) {
   const pathKey = `path:${drive.key}`
   const [path, setPath] = useState(() => ctx.storage.get(pathKey) || '')
   const [hidden, setHidden] = useState(false)
   const [filter, setFilter] = useState('')
+  const [searchText, setSearchText] = useState('')
   const [results, setResults] = useState(null)
   const [state, setState] = useState({ loading: true })
   const [sel, setSel] = useState(null)
@@ -1098,8 +1109,14 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   const upload = useRef(null)
   // Only the newest request may land, so a slow reply for a folder already left can't overwrite the current one.
   const reqId = useRef(0)
+  const searchId = useRef(0)
   const writable = Boolean(drive.writable) && drive.type !== 'hermes-config'
   const isVault = drive.type === 'vault'
+  const go = useCallback(p => {
+    searchId.current++; setResults(null); setSearchText(''); setSel(null); setMenu(null)
+    if (p !== path) reqId.current++
+    setPath(p)
+  }, [path])
 
   const load = useCallback(async p => {
     const id = ++reqId.current
@@ -1108,23 +1125,24 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
       const q = `?root=${encodeURIComponent(drive.key)}&path=${encodeURIComponent(p)}${hidden ? '&hidden=true' : ''}`
       const data = unwrap(await ctx.rest(`/list${q}`))
       if (id !== reqId.current) return
-      setState({ loading: false, data })
+      setState({ loading: false, data, path: p })
       ctx.storage.set(pathKey, data.path || '')
     } catch (err) {
       if (id !== reqId.current) return
       const msg = String(err?.message || err)
       // A remembered folder that is gone (renamed, unmounted) falls back to the drive's top.
-      if (p && /not a folder|outside|not found/i.test(msg)) { setPath(''); return }
-      setState({ loading: false, error: msg })
+      if (p && /not a folder|outside|not found/i.test(msg)) { go(''); return }
+      setState({ loading: false, error: msg, path: p })
     }
-  }, [ctx, drive.key, pathKey, hidden])
+  }, [ctx, drive.key, pathKey, hidden, go])
 
   useEffect(() => { void load(path) }, [path, load, tick])
-  useEffect(() => { setSel(null); setFilter(''); setResults(null) }, [path])
+  useEffect(() => { searchId.current++; setResults(null) }, [tick])
+  useEffect(() => { setSel(null); setFilter(''); setSearchText(''); setResults(null) }, [path, drive.key])
+  useEffect(() => () => { searchId.current++ }, [drive.key])
 
-  const go = p => setPath(p)
   const crumbs = path ? path.split('/') : []
-  const base = state.data?.abs || drive.root
+  const base = (state.path === path && state.data?.abs) || drive.root
   const itemFor = e => ({ rel: path ? `${path}/${e.name}` : e.name, abs: `${base.replace(/\/$/, '')}/${e.name}`, dir: e.dir })
   const ops = useMemo(() => fileOps(ctx, drive, { onPreview, path, setSel }), [ctx, drive, onPreview, path])
 
@@ -1175,12 +1193,16 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     setMenu({ x: ev.clientX, y: ev.clientY, items: menuItems(it) })
   }
   const search = async () => {
-    const q = filter.trim()
-    if (!isVault || q.length < 2) return
+    const q = searchText.trim()
+    const id = ++searchId.current
+    if (q.length < (isVault ? 2 : 1)) { setResults(null); return }
+    setSel(null)
+    setResults({ q, loading: true })
     try {
-      setResults({ q, data: await get(ctx, '/search', { root: drive.key, q }) })
+      const data = await get(ctx, isVault ? '/search' : '/filenames', isVault ? { root: drive.key, q } : { root: drive.key, q, path })
+      if (id === searchId.current) setResults({ q, data })
     } catch (e) {
-      setResults({ q, error: String(e?.message || e) })
+      if (id === searchId.current) setResults({ q, error: String(e?.message || e) })
     }
   }
   const onKeyDown = ev => {
@@ -1221,12 +1243,16 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     !collapsed && writable && jsx('button', { className: 'adr-tool', title: `${drive.label}'s trash`, onClick: ops.trash, children: 'Trash' }),
     writable && jsx('input', { ref: upload, type: 'file', multiple: true, hidden: true,
       onChange: ev => { const files = ev.target.files; void ops.upload(files).finally(() => { ev.target.value = '' }) } }),
-    !collapsed && jsx('input', { className: 'adr-filter', placeholder: isVault ? 'Filter or search' : 'Filter',
-      title: isVault ? 'Filters this folder; Enter searches every note in the vault' : undefined,
-      value: filter, spellCheck: false, onChange: ev => { setFilter(ev.target.value); if (!ev.target.value) setResults(null) },
-      onKeyDown: ev => {
-        if (ev.key === 'Escape') { setFilter(''); setResults(null) }
-        if (ev.key === 'Enter') void search()
+    !collapsed && jsx('input', { className: 'adr-filter', placeholder: 'Filter this folder', 'aria-label': `Filter ${drive.label} folder`,
+      title: 'Filter this folder', value: filter, spellCheck: false, onChange: ev => setFilter(ev.target.value),
+      onKeyDown: ev => { if (ev.key === 'Escape') setFilter('') } }),
+    !collapsed && jsx('input', { className: 'adr-filter adr-search', placeholder: isVault ? '⌕ Search vault ↵' : '⌕ Search subfolders ↵',
+      'aria-label': `Search ${drive.label}`, title: isVault ? 'Search all notes by name or text; press Enter' : 'Search file names recursively; press Enter',
+      value: searchText, spellCheck: false, onChange: ev => {
+        searchId.current++; setSearchText(ev.target.value); setResults(null)
+      }, onKeyDown: ev => {
+        if (ev.key === 'Escape') { searchId.current++; setSearchText(''); setResults(null) }
+        if (ev.key === 'Enter') { ev.preventDefault(); void search() }
       } }),
     !collapsed && drive.type !== 'hermes-config' && jsx('span', { className: 'adr-tog', 'data-on': hidden, title: 'Show hidden files',
       onClick: () => setHidden(h => !h), children: '.*' }),
@@ -1238,17 +1264,23 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
 
   let body
   if (results) {
-    const rows = results.data?.results || []
+    const rows = (isVault ? results.data?.results : results.data?.entries) || []
     body = jsxs('div', { children: [
-      jsxs('div', { className: 'adr-note', children: [`Notes matching “${results.q}”. `,
-        jsx('span', { className: 'adr-crumb', onClick: () => { setResults(null); setFilter('') }, children: 'Back to the folder' })] }),
+      jsxs('div', { className: 'adr-note', children: [`${isVault ? 'Notes' : 'Files'} matching “${results.q}”. `,
+        jsx('button', { className: 'adr-tool', onClick: () => { searchId.current++; setResults(null); setSearchText('') }, children: 'Back to the folder' })] }),
+      results.loading && jsx('div', { className: 'adr-note', children: 'Searching…' }),
       results.error && jsx('div', { role: 'alert', className: 'adr-note', children: results.error }),
       ...rows.map(r => jsxs('div', { className: 'adr-hit', title: r.path,
-        onClick: () => onPreview({ root: drive.key, rel: r.path, abs: `${drive.root.replace(/\/$/, '')}/${r.path}`, name: leafOf(r.path) }),
-        children: [jsx('b', { children: r.title }), jsx('span', { children: r.snippet || r.path })] }, r.path)),
-      results.data && !rows.length && jsx('div', { className: 'adr-note', children: 'No note matches.' }),
-      results.data?.partial && jsx('div', { className: 'adr-note', children: 'Showing the first matches; narrow the search for more.' })
+        onClick: () => {
+          const it = { rel: r.path, abs: `${drive.root.replace(/\/$/, '')}/${r.path}`, dir: Boolean(r.dir) }
+          if (isVault) preview(it); else activate(it)
+        },
+        children: [jsx('b', { children: r.title || leafOf(r.path) }), jsx('span', { children: r.snippet || r.path })] }, r.path)),
+      results.data && !rows.length && jsx('div', { className: 'adr-note', children: isVault ? 'No note matches.' : 'No file matches.' }),
+      results.data?.partial && jsx('div', { className: 'adr-note', children: 'Search incomplete; some matches may be missing.' })
     ] })
+  } else if (state.path !== path) {
+    body = jsx('div', { className: 'adr-note', children: 'Loading…' })
   } else if (state.error) {
     body = jsx('div', { className: 'adr-note', children: `Could not list this folder: ${state.error}` })
   } else if (!state.data) {
@@ -1314,8 +1346,9 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
 
 /** One column of drives, stacked, with a divider between each pair of open sections that trades size between those
  *  two only. A collapsed section is just its header. */
-function Stack({ ctx, drives, onPreview, collapsed, onFold, side, onSide }) {
-  const splitKey = `split:${drives.map(d => d.key).join('|')}`
+function Stack({ ctx, drives, onPreview, collapsed, onFold, side, onSide, browserLayout }) {
+  const horizontal = browserLayout === 'side-by-side'
+  const splitKey = `${horizontal ? 'split-horizontal' : 'split'}:${drives.map(d => d.key).join('|')}`
   const [weights, setWeights] = useState(() => storedWeights(ctx.storage.get(splitKey), drives.length))
   const live = useRef(weights)
   live.current = weights
@@ -1327,8 +1360,10 @@ function Stack({ ctx, drives, onPreview, collapsed, onFold, side, onSide }) {
     // The pair's own box (the section above the divider to the one below it), so collapsed headers don't skew it.
     const above = bar?.previousElementSibling?.getBoundingClientRect()
     const below = bar?.nextElementSibling?.getBoundingClientRect()
-    if (!above || !below || below.bottom - above.top <= 0) return
-    const w = resizePair(live.current, i, (y - above.top) / (below.bottom - above.top))
+    const start = horizontal ? above?.left : above?.top
+    const end = horizontal ? below?.right : below?.bottom
+    if (start == null || end == null || end - start <= 0) return
+    const w = resizePair(live.current, i, (y - start) / (end - start))
     setWeights(w)
     if (final) ctx.storage.set(splitKey, w)
   }
@@ -1340,16 +1375,16 @@ function Stack({ ctx, drives, onPreview, collapsed, onFold, side, onSide }) {
   const children = []
   drives.forEach((d, i) => {
     if (i > 0) {
-      children.push(jsx(Divider, { fixed: !canResize(folded, i - 1), onDrag: (y, final, bar) => onDrag(i - 1, y, final, bar), onReset }, `div:${d.key}`))
+      children.push(jsx(Divider, { vertical: horizontal, fixed: !canResize(folded, i - 1), onDrag: (y, final, bar) => onDrag(i - 1, y, final, bar), onReset }, `div:${d.key}`))
     }
     children.push(jsx(Browser, { ctx, drive: d, onPreview, style: { flex: flex[i] }, collapsed: folded[i], onFold: () => onFold(d.key),
       side, onSide: onSide ? () => onSide(d.key) : null }, d.key))
   })
-  return jsx('div', { className: 'adr-stack', children })
+  return jsx('div', { className: 'adr-stack', 'data-layout': browserLayout, children })
 }
 
 /** The shown drives in one column, or in two side by side when some are moved to the right. */
-function Panes({ ctx, drives, right, onPreview, collapsed, onFold, onSide }) {
+function Panes({ ctx, drives, right, onPreview, collapsed, onFold, onSide, browserLayout }) {
   const { left: leftKeys, right: rightKeys } = splitPanes(drives.map(d => d.key), right)
   const byKey = new Map(drives.map(d => [d.key, d]))
   const leftDrives = leftKeys.map(k => byKey.get(k))
@@ -1368,7 +1403,7 @@ function Panes({ ctx, drives, right, onPreview, collapsed, onFold, onSide }) {
     if (final) ctx.storage.set('pane', next)
   }
   const onReset = () => { setShare(0.5); ctx.storage.set('pane', 0.5) }
-  const common = { ctx, onPreview, collapsed, onFold }
+  const common = { ctx, onPreview, collapsed, onFold, browserLayout }
   if (!split) {
     return jsx('div', { ref: box, className: 'adr-panes', children: jsx('div', { className: 'adr-pane', style: { flex: '1 1 0' },
       children: jsx(Stack, { ...common, drives: leftDrives, side: 'left', onSide: moveLeft }) }) })
@@ -1509,6 +1544,62 @@ function LocationManager({ ctx, onChange }) {
   ] })
 }
 
+function useLayoutPreferences(ctx) {
+  const [layout, setLayout] = useState(() => layoutPreferences())
+  const [error, setError] = useState('')
+  const version = useRef(0)
+  const queue = useRef(Promise.resolve())
+  const pending = useRef(0)
+  const needsReconcile = useRef(false)
+  useEffect(() => {
+    let active = true
+    const load = () => {
+      if (pending.current) return
+      const at = ++version.current
+      void ctx.rest('/settings').then(okOrThrow).then(data => {
+        if (active && at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
+      }).catch(e => { if (active) setError(String(e?.message || e)) })
+    }
+    load()
+    const dispose = ctx.addEventListener(window, 'focus', load)
+    return () => { active = false; dispose() }
+  }, [ctx])
+  const update = (key, value) => {
+    const patch = layoutPatch(key, value)
+    ++version.current
+    pending.current++
+    setLayout(current => ({ ...current, [key]: value }))
+    setError('')
+    queue.current = queue.current.catch(() => {}).then(() => post(ctx, '/settings', { settings: patch }))
+      .catch(e => {
+        needsReconcile.current = true
+        setError(`Could not save layout: ${String(e?.message || e)}`)
+      }).finally(async () => {
+        pending.current--
+        if (pending.current || !needsReconcile.current) return
+        const at = version.current
+        try {
+          const data = okOrThrow(await ctx.rest('/settings'))
+          if (!pending.current && at === version.current && data?.settings) {
+            setLayout(layoutPreferences(data.settings))
+            needsReconcile.current = false
+          }
+        } catch { /* Keep the current controls and report the save error. */ }
+      })
+  }
+  return [layout, update, error]
+}
+
+function LayoutControls({ layout, update }) {
+  const select = (key, label, options) => jsxs('label', { children: [label,
+    jsx('select', { value: layout[key], onChange: ev => update(key, ev.target.value),
+      children: options.map(([value, text]) => jsx('option', { value, children: text }, value)) })] }, key)
+  return jsxs('div', { className: 'adr-layout-controls', children: [
+    select('browsers', 'Browsers', [['stacked', 'Stacked'], ['side-by-side', 'Side by side']]),
+    select('viewer', 'Viewer', [['beside', 'Beside'], ['below', 'Below']])
+  ] })
+}
+
 function DrivePage({ ctx }) {
   const { drives, error, status, reload } = useDrives(ctx)
   useEffect(() => {
@@ -1529,6 +1620,20 @@ function DrivePage({ ctx }) {
   const setPreview = useCallback(item => setPreviewRaw(item ? { ...item, n: ++opened.current } : null), [])
   const [collapsed, setCollapsedRaw] = useState(() => ctx.storage.get('collapsed', []))
   const [right, setRightRaw] = useState(() => ctx.storage.get('right', []))
+  const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx)
+  const [viewerShare, setViewerShare] = useState(() => clampPaneShare(ctx.storage.get('viewer-share', 0.46)))
+  const workBox = useRef(null)
+  const resizeViewer = (position, final) => {
+    const rect = workBox.current?.getBoundingClientRect()
+    const below = layout.viewer === 'below'
+    const size = below ? rect?.height : rect?.width
+    if (!size) return
+    const start = below ? rect.top : rect.left
+    const next = clampPaneShare(1 - (position - start) / size)
+    setViewerShare(next)
+    if (final) ctx.storage.set('viewer-share', next)
+  }
+  const resetViewer = () => { setViewerShare(0.46); ctx.storage.set('viewer-share', 0.46) }
   const setShown = keys => { setShownRaw(keys); ctx.storage.set('shown', keys) }
   const setCollapsed = keys => { setCollapsedRaw(keys); ctx.storage.set('collapsed', keys) }
   const setRight = keys => { setRightRaw(keys); ctx.storage.set('right', keys) }
@@ -1599,18 +1704,26 @@ function DrivePage({ ctx }) {
       : 'Click a drive to show only it; tick drives to stack them. Use an item’s icon or context menu to select it without opening. Drives set to write can be changed; deletes go to each drive\'s trash.' })
   ] })
 
+  const showViewer = preview && visible.some(d => d.key === preview.root)
   return jsxs('div', { className: 'adr', children: [rail,
-    jsx('div', { className: 'adr-main', children: jsxs('div', { className: 'adr-work', children: [
-      jsx(Panes, { ctx, drives: visible, right, onPreview: setPreview, collapsed, onFold: key => setCollapsed(toggleKey(collapsed, key)),
-        onSide: moveSide }),
-      preview && visible.some(d => d.key === preview.root) &&
-        jsx(Viewer, { ctx, item: preview, drive: drives.find(d => d.key === preview.root), onClose: () => setPreview(null) },
-          `${preview.root}:${preview.rel}:${preview.n}`)
-    ] }) }),
+    jsxs('div', { className: 'adr-main', children: [
+      jsx(LayoutControls, { layout, update: updateLayout }),
+      layoutError && jsx('p', { role: 'alert', className: 'adr-err', children: layoutError }),
+      jsxs('div', { ref: workBox, className: 'adr-work', 'data-viewer': layout.viewer, children: [
+        jsx('div', { style: { flex: showViewer ? `${1 - viewerShare} 1 0` : '1 1 0', minWidth: 0, minHeight: 0, display: 'flex' },
+          children: jsx(Panes, { ctx, drives: visible, right, browserLayout: layout.browsers, onPreview: setPreview, collapsed,
+            onFold: key => setCollapsed(toggleKey(collapsed, key)), onSide: moveSide }) }),
+        showViewer && jsx(Divider, { vertical: layout.viewer !== 'below', onDrag: resizeViewer, onReset: resetViewer }),
+        showViewer && jsx('div', { className: 'adr-viewer-slot', style: { flex: `${viewerShare} 1 0` },
+          children: jsx(Viewer, { ctx, item: preview, drive: drives.find(d => d.key === preview.root), onClose: () => setPreview(null) },
+            `${preview.root}:${preview.rel}:${preview.n}`) })
+      ] })
+    ] }),
     dialog && jsx(Dialog, { dlg: dialog }, dialog.id)] })
 }
 
 function SettingsPage({ ctx }) {
+  const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx)
   const { drives, error, reload } = useDrives(ctx)
   const [draft, setDraft] = useState(null)
   const [source, setSource] = useState('')
@@ -1649,6 +1762,10 @@ function SettingsPage({ ctx }) {
       onChange: ev => update(key, ev.target.value) })] }, key)
   return jsxs('div', { className: 'adr-settings', children: [
     jsx('h3', { children: 'Advanced Drive settings' }),
+    jsx('h3', { children: 'Layout' }),
+    jsx(LayoutControls, { layout, update: updateLayout }),
+    layoutError && jsx('p', { role: 'alert', className: 'adr-err', children: layoutError }),
+    jsx('p', { children: 'Layout choices are saved immediately in settings. Drag dividers to resize; double-click to reset.' }),
     settingsError && jsx('p', { role: 'alert', className: 'adr-err', children: `Settings: ${settingsError}` }),
     !draft && !settingsError && jsx('p', { children: 'Loading settings…' }),
     draft && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [

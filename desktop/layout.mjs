@@ -2,6 +2,19 @@
 // Kept free of React and the Hermes SDK so tests/layout.test.mjs can import it directly; desktop/plugin.src.js
 // imports it and the build bundles it into desktop/plugin.js.
 
+export function layoutPreferences(settings = {}) {
+  return {
+    browsers: settings.browser_layout === 'side-by-side' ? 'side-by-side' : 'stacked',
+    viewer: settings.viewer_layout === 'below' ? 'below' : 'beside'
+  }
+}
+
+export function layoutPatch(key, value) {
+  if (key === 'browsers' && ['stacked', 'side-by-side'].includes(value)) return { browser_layout: value }
+  if (key === 'viewer' && ['beside', 'below'].includes(value)) return { viewer_layout: value }
+  throw new Error('Invalid layout preference')
+}
+
 export const MIN_SHARE = 0.08 // smallest fraction of a stack a section can be dragged to
 export const MIN_PANE = 0.2 // smallest fraction of the width either side of the split can be dragged to
 
@@ -56,12 +69,13 @@ export function canResize(collapsed, i) {
 }
 
 /** New weights after dragging the divider between sections i and i + 1 to `ratio` (0 to 1) of the way down the
- *  pair. Only those two trade space; each keeps at least MIN_SHARE. */
+ *  pair. Only those two trade space; each keeps at least MIN_SHARE when the pair is large enough. */
 export function resizePair(weights, i, ratio) {
   const w = weights.slice()
   const pair = w[i] + w[i + 1]
+  const minimum = Math.min(MIN_SHARE, pair / 2)
   const at = Number.isFinite(ratio) ? ratio * pair : pair / 2
-  w[i] = Math.min(pair - MIN_SHARE, Math.max(MIN_SHARE, at))
+  w[i] = Math.min(pair - minimum, Math.max(minimum, at))
   w[i + 1] = pair - w[i]
   return w
 }

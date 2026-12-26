@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose stacked or side-by-side browsers and a viewer beside or below them from the Drive page or settings. Drag dividers to resize and double-click to reset; choices and sizes are remembered on this desktop.
+- Filter the current folder or search separately: file drives search names recursively, while vaults search note names and text. Incomplete searches are marked, and stale responses are discarded.
 - Manage locations from the Drive page and settings, including read/write confirmation and gateway path checks.
 
 - Rename the visible page and plugin to Advanced Drive without changing its ID or route.
