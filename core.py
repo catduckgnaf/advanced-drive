@@ -720,8 +720,9 @@ def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) 
 
         pending = [start]
         seen = 0
+        full = False   # set only when a cap made us drop an entry or a match
         needle = query.casefold()
-        while pending:
+        while pending and not full:
             if cancel.is_set() or time.monotonic() >= deadline:
                 result["partial"] = True
                 break
@@ -733,7 +734,7 @@ def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) 
                     with os.scandir(fd) as entries:
                         for entry in entries:
                             if seen >= SEARCH_MAX_ENTRIES or cancel.is_set() or time.monotonic() >= deadline:
-                                result["partial"] = True
+                                result["partial"] = full = True
                                 break
                             seen += 1
                             name = entry.name
@@ -769,7 +770,7 @@ def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) 
                             child = f"{rel}/{name}" if rel else name
                             if needle in name.casefold():
                                 if len(result["entries"]) >= SEARCH_MAX_RESULTS:
-                                    result["partial"] = True
+                                    result["partial"] = full = True
                                     break
                                 result["entries"].append({"name": name, "path": child, "dir": is_dir})
                             if is_dir:
@@ -777,9 +778,6 @@ def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) 
                                     result["partial"] = True
                                 else:
                                     pending.append(parts + [name])
-                        if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline or len(result["entries"]) >= SEARCH_MAX_RESULTS:
-                            result["partial"] = True
-                            break
                 finally:
                     os.close(fd)
             except TimeoutError:

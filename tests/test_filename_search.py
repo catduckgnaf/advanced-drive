@@ -85,6 +85,19 @@ def test_bounds_and_empty_query(drive, monkeypatch):
     assert len(out["entries"]) == 1 and out["partial"] is True
 
 
+@pytest.mark.parametrize("cap", ["SEARCH_MAX_ENTRIES", "SEARCH_MAX_RESULTS"])
+def test_exactly_reaching_a_cap_is_complete(drive, monkeypatch, cap):
+    (drive / "exact").mkdir()
+    (drive / "exact" / "report1.txt").write_text("x")
+    (drive / "exact" / "report2.txt").write_text("x")
+    monkeypatch.setattr(core, cap, 2)
+    out = core.search_filenames("drive", "report", "exact")
+    assert len(out["entries"]) == 2 and out["partial"] is False
+    (drive / "exact" / "report3.txt").write_text("x")
+    out = core.search_filenames("drive", "report", "exact")
+    assert len(out["entries"]) == 2 and out["partial"] is True
+
+
 def test_vault_ignore_and_hermes_home_guard(drive, monkeypatch):
     (drive / "private").mkdir()
     (drive / "private" / "report.txt").write_text("x")
