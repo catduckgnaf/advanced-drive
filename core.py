@@ -15,6 +15,7 @@ Settings are per profile, read on every call through ``get_hermes_home()`` / ``l
 from __future__ import annotations
 
 import base64
+import contextlib
 import contextvars
 import logging
 import os
@@ -159,6 +160,14 @@ def settings_payload() -> dict:
             "source": "Shared root profile" if shared else "Active profile"}
 
 
+def _config_edit(config_mod: Any):
+    """The active profile's raw config, held for one read-modify-write. Hermes 1.1 locks the file against its
+    other writers (``user_config_edit``); 1.0 has no public lock, so there only this plugin's own lock applies."""
+    path = config_mod.get_config_path()
+    edit = getattr(config_mod, "user_config_edit", None)
+    return edit(path) if edit else contextlib.nullcontext(config_mod.require_writable_config(path))
+
+
 def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     """Apply a validated partial update to the active profile in one Hermes config transaction."""
     allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files", "browser_layout", "viewer_layout",
@@ -183,13 +192,12 @@ def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     try:
         from hermes_cli import config as config_mod
         from . import fsops
-        # Serialize with Hermes config writers and this plugin’s config editor.
-        with fsops._lock, config_mod._CONFIG_LOCK:
+        # Serialize with this plugin's config editor and, through Hermes' own edit lock, its config writers.
+        with fsops._lock, _config_edit(config_mod) as raw:
             if Path(config_mod.get_config_path()).resolve() != (profile_home() / "config.yaml").resolve():
                 raise DriveError(503, "active profile config path changed")
             if config_mod.is_managed():
                 raise DriveError(403, "configuration is managed and cannot be edited")
-            raw = config_mod.require_writable_config(config_mod.get_config_path())
             local = _entry_settings(raw)
             sharing = changes.get("shared_settings", local.get("shared_settings") is True)
             if sharing and profile_home() != root_home() and set(changes) & {"roots", "max_entries", "trash_days"}:
@@ -238,10 +246,7 @@ def save_settings(changes: Any, expected_roots: Any = None) -> dict:
                     raise DriveError(422, f"configuration field {key} must be a mapping")
                 node = node[key]
             node.update(changes)
-            config_path = config_mod.get_config_path()
-            config_mod.atomic_config_replace(config_path, raw)
-            config_mod._secure_file(config_path)
-            config_mod._RAW_CONFIG_CACHE.pop(str(config_path), None)
+            config_mod.atomic_config_replace(config_mod.get_config_path(), raw)
     except DriveError:
         raise
     except Exception as exc:

@@ -241,3 +241,31 @@ def test_viewer_settings_default_to_todays_look_and_stay_local_under_sharing(env
     saved = client.get("/settings").json()["settings"]
     assert {key: saved[key] for key in patch} == patch
     assert root.read_bytes() == before
+
+
+def test_save_uses_only_public_config_functions():
+    """Catalog rule 9: no private names of Hermes' config module, and never a write into its caches."""
+    import inspect
+    import re
+    source = inspect.getsource(core)
+    assert not re.search(r"config_mod\._|_RAW_CONFIG_CACHE|_CONFIG_LOCK", source)
+
+
+def test_hermes_reads_a_saved_setting_at_once(env):
+    from hermes_cli.config import load_config_readonly
+    _, profile, client = env
+    for value in (100, 200, 300):
+        assert post(client, {"max_entries": value})["ok"] is True
+        assert core._entry_settings(load_config_readonly())["max_entries"] == value
+
+
+def test_save_holds_hermes_own_edit_lock_when_it_has_one(env, monkeypatch):
+    from hermes_cli import config as config_mod
+    real = getattr(config_mod, "user_config_edit", None)
+    if real is None:
+        pytest.skip("Hermes 1.0 has no public config edit lock")
+    used = []
+    monkeypatch.setattr(config_mod, "user_config_edit", lambda path: used.append(path) or real(path))
+    _, profile, client = env
+    assert post(client, {"trash_days": 9})["ok"] is True
+    assert [str(p) for p in used] == [str(profile)]
