@@ -369,12 +369,15 @@ def location_suggestions() -> dict:
     the ordinary location guard, including after symlinks are resolved.
     """
     from hermes_constants import get_skills_dir
-    from hermes_cli.profiles import current_profile_name, get_profile_dir, list_profiles
-
     active_home = profile_home()
-    active_name = current_profile_name(default="active") or "active"
+    try:
+        from hermes_cli.profiles import current_profile_name
+        active_name = current_profile_name(default="active") or "active"
+    except (ImportError, AttributeError, TypeError):
+        active_name = "active"
     homes = [(active_name, active_home, Path(get_skills_dir()))]
     try:
+        from hermes_cli.profiles import get_profile_dir, list_profiles
         for profile in list_profiles(lazy_skill_count=True):
             home = Path(get_profile_dir(profile.name))
             if home.resolve() != active_home.resolve():
