@@ -38,7 +38,7 @@ DEFAULTS: dict[str, Any] = {"roots": [], "max_entries": DEFAULT_MAX_ENTRIES, "sh
                             "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {},
                             "single_click_files": False, "single_click_folders": False}
 MODES = ("read", "write")
-TYPES = ("files", "vault", "hermes-config")
+TYPES = ("files", "vault", "hermes-config", "hermes-soul")
 TYPE_ALIASES = {"": "files", "folder": "files", "obsidian": "vault", "config": "hermes-config",
                 "hermes_config": "hermes-config"}
 TRASH = ".advanced-drive-trash"
@@ -143,11 +143,19 @@ def settings() -> dict:
 def settings_payload() -> dict:
     current = settings()
     shared = current.get("shared_settings") is True and profile_home() != root_home()
-    return {"settings": current, "shared_readonly": shared,
+    raw_roots = current.get("roots")
+    raw_roots = raw_roots if isinstance(raw_roots, list) else []
+    keys = []
+    previous = 0
+    for index in range(len(raw_roots)):
+        parsed = parse_roots(raw_roots[:index + 1])
+        keys.append(parsed[-1].key if len(parsed) > previous else None)
+        previous = len(parsed)
+    return {"settings": current, "root_keys": keys, "shared_readonly": shared,
             "source": "Shared root profile" if shared else "Active profile"}
 
 
-def save_settings(changes: Any) -> dict:
+def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     """Apply a validated partial update to the active profile in one Hermes config transaction."""
     allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files"}
     if not isinstance(changes, dict) or not changes or set(changes) - allowed:
@@ -176,6 +184,8 @@ def save_settings(changes: Any) -> dict:
             if sharing and profile_home() != root_home() and set(changes) & {"roots", "max_entries", "trash_days"}:
                 raise DriveError(403, "shared settings are read-only in a profile; disable sharing or edit the root profile")
             if "roots" in changes:
+                if expected_roots is not None and local.get("roots", []) != expected_roots:
+                    raise DriveError(409, "locations changed in another session; reload and try again")
                 roots = changes["roots"]
                 if not isinstance(roots, list) or len(roots) > MAX_ROOTS:
                     raise DriveError(422, f"roots must be a list of at most {MAX_ROOTS} drives")
@@ -306,12 +316,19 @@ def parse_roots(raw: Any) -> list[Root]:
             continue
         default_label = "Hermes config" if kind == "hermes-config" else (PurePosixPath(path).name or path)
         label = str(item.get("label") or default_label).strip()[:80]
-        key = _slug(str(item.get("key") or label))[:40]
+        explicit_key = item.get("key")
+        slug = _slug(str(explicit_key or label))
+        # A collision suffix is appended after truncation. Preserve this exact
+        # canonical form when the manager freezes a backend-generated identity.
+        canonical_collision = isinstance(explicit_key, str) and re.fullmatch(
+            r"[a-z0-9][a-z0-9-]{39}-(?:[2-9]|[1-9][0-9]+)", explicit_key
+        )
+        key = explicit_key if canonical_collision else slug[:40]
         base, n = key, 2
         while key in seen:
             key, n = f"{base}-{n}", n + 1
         seen.add(key)
-        mode = "write" if str(item.get("mode") or "").strip().lower() == "write" else "read"
+        mode = "write" if kind != "hermes-soul" and str(item.get("mode") or "").strip().lower() == "write" else "read"
         ignore = item.get("ignore") or []
         if isinstance(ignore, str):
             ignore = re.split(r"[\n;]", ignore)
@@ -351,12 +368,90 @@ def _holds_hermes_home(root: Root) -> bool:
     return any(_inside(real, Path(os.path.realpath(h))) for h in homes)
 
 
+def _profile_homes() -> list[tuple[str, Path]]:
+    """Only homes resolved by Hermes are eligible for filtered SOUL drives."""
+    active = profile_home()
+    try:
+        from hermes_cli.profiles import current_profile_name
+        name = current_profile_name(default="active") or "active"
+    except (ImportError, AttributeError, TypeError):
+        name = "active"
+    homes = [(name, active)]
+    try:
+        from hermes_cli.profiles import get_profile_dir, list_profiles
+        for profile in list_profiles(lazy_skill_count=True):
+            home = Path(get_profile_dir(profile.name))
+            if home.resolve() != active.resolve():
+                homes.append((profile.name, home))
+    except (OSError, ValueError, TypeError, ImportError):
+        logger.warning("advanced-drive: could not enumerate other Hermes profiles", exc_info=True)
+    return homes
+
+
+def location_suggestions() -> dict:
+    """Offer existing Hermes profile folders without changing configuration.
+
+    The active home is context-scoped. Other homes come from Hermes' profile
+    resolver, not a guessed profiles directory. Every candidate goes through
+    the ordinary location guard, including after symlinks are resolved.
+    """
+    from hermes_constants import get_skills_dir
+    active_home = profile_home()
+    homes = [(name, home, Path(get_skills_dir()) if home == active_home else home / "skills")
+             for name, home in _profile_homes()]
+
+    suggestions = []
+    seen = set()
+    for name, home, skills in homes:
+        for kind, path in (("Skills", skills), ("Memories", home / "memories")):
+            item = {"label": f"{name} {kind}", "path": str(path), "type": "files", "mode": "read"}
+            try:
+                check_location(item)
+                real = path.resolve(strict=True)
+            except (DriveError, OSError, RuntimeError):
+                continue
+            if real not in seen:
+                seen.add(real)
+                suggestions.append(item)
+        soul = home / "SOUL.md"
+        try:
+            st = soul.lstat()
+            if stat_mod.S_ISREG(st.st_mode):
+                item = {"label": f"{name} SOUL", "path": str(home), "type": "hermes-soul", "mode": "read"}
+                check_location(item)
+                suggestions.append(item)
+        except (DriveError, OSError, RuntimeError):
+            pass
+    return {"suggestions": suggestions}
+
+
+def check_location(item: Any) -> dict:
+    """Check a proposed location using the same home guard as drive access."""
+    if not isinstance(item, dict) or _kind(item.get("type")) is None:
+        raise DriveError(422, "invalid location type")
+    if _kind(item.get("type")) == "hermes-config":
+        submitted = str(item.get("path") or "").strip()
+        if submitted and submitted != str(profile_home()):
+            raise DriveError(422, "Hermes config uses the active profile home; leave the path blank or enter that exact path")
+    roots = parse_roots([item])
+    if len(roots) != 1:
+        raise DriveError(422, "enter a valid absolute gateway folder path without ..")
+    root = find_root(roots, roots[0].key)
+    if not root.path.is_dir():
+        raise DriveError(422, "the gateway path does not exist or is not a folder")
+    return {"ok": True}
+
+
 def find_root(roots: list[Root], key: str) -> Root:
     """The drive named ``key``. Every request goes through here, so a files or vault drive that would show a
     Hermes home (``.env``, ``auth.json``) is refused here; the Hermes config drive is the way to those files."""
     for r in roots:
         if r.key == key:
-            if r.kind != "hermes-config" and _holds_hermes_home(r):
+            if r.kind == "hermes-soul":
+                # Exact resolver paths only, never an arbitrary directory or alias.
+                if not any(r.path == home for _name, home in _profile_homes()):
+                    raise DriveError(403, "not a Hermes profile home")
+            elif r.kind != "hermes-config" and _holds_hermes_home(r):
                 raise DriveError(403, "this drive contains the Hermes home folder, which holds credentials; "
                                       "choose a folder without it, or use a Hermes config drive")
             return r
@@ -385,6 +480,14 @@ def resolve(root: Root, rel: str) -> tuple[Path, str]:
     rel = clean_rel(rel)
     if rel.split("/", 1)[0] == TRASH:
         raise DriveError(404, "not found")
+    if root.kind == "hermes-soul" and rel:
+        if rel != "SOUL.md":
+            raise DriveError(404, "not found")
+        try:
+            if not stat_mod.S_ISREG((root.path / rel).lstat().st_mode):
+                raise DriveError(404, "not found")
+        except OSError:
+            raise DriveError(404, "not found")
     if root.kind == "hermes-config":
         from . import configdrive
         if rel and not configdrive.visible_path(rel):
@@ -425,6 +528,8 @@ def _shown(root: Root, rel: str, name: str, is_dir: bool) -> bool:
     child = f"{rel}/{name}" if rel else name
     if not rel and name == TRASH:
         return False
+    if root.kind == "hermes-soul":
+        return not rel and name == "SOUL.md" and not is_dir
     if root.kind == "vault" and root.ignore:
         import fnmatch
         if any(fnmatch.fnmatch(child, p) or fnmatch.fnmatch(name, p) for p in root.ignore):
@@ -463,6 +568,18 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
     ``link: outside`` and carry no size or type, so the page shows them dimmed and never opens them."""
     roots, cap = config()
     root = find_root(roots, key)
+    if root.kind == "hermes-soul":
+        if clean_rel(rel):
+            raise DriveError(404, "not a folder")
+        from . import fsops
+        with fsops.Folder(root, []) as folder:
+            st = folder.lstat("SOUL.md")
+        entries = []
+        if st is not None and stat_mod.S_ISREG(st.st_mode) and st.st_nlink == 1:
+            entries.append({"name": "SOUL.md", "dir": False, "size": st.st_size, "mtime": st.st_mtime})
+        return {"root": root.key, "path": "", "abs": root.path.as_posix().rstrip("/") or "/",
+                "entries": entries[:cap], "truncated": len(entries) > cap,
+                "type": root.kind, "mode": root.mode}
     target, rel = resolve(root, rel)
     if root.kind == "hermes-config":
         hidden = False   # never dotfiles (.env) on the config drive
@@ -481,6 +598,8 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
                 link = None
                 try:
                     if e.is_symlink():
+                        if root.kind == "hermes-soul":
+                            continue
                         dest = os.path.realpath(e.path)
                         if not os.path.exists(dest):
                             link = "broken"

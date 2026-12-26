@@ -74,6 +74,30 @@ def test_invalid_values_do_not_write(env, patch):
     assert (root.read_bytes(), profile.read_bytes()) == before
 
 
+def test_settings_exposes_existing_effective_location_keys(env):
+    _, profile, client = env
+    write_config(profile, config({"roots": ["/srv/docs", {"path": "/srv/other", "label": "docs"}]}))
+    body = client.get("/settings").json()
+    assert body["root_keys"] == ["docs", "docs-2"]
+    assert body["settings"]["roots"][0] == "/srv/docs"
+
+
+def test_location_keys_keep_positions_for_invalid_entries(env):
+    _, profile, client = env
+    write_config(profile, config({"roots": ["/srv/docs", "relative", {"path": "/srv/other", "label": "docs"}]}))
+    assert client.get("/settings").json()["root_keys"] == ["docs", None, "docs-2"]
+
+
+def test_stale_location_edit_does_not_overwrite_other_session(env):
+    _, profile, client = env
+    original = [{"path": "/srv/docs", "mode": "write"}]
+    write_config(profile, config({"roots": original}))
+    assert client.post("/settings", json={"settings": {"roots": [{"path": "/srv/docs", "mode": "read"}]}, "expected_roots": original}).json()["ok"]
+    stale = client.post("/settings", json={"settings": {"roots": []}, "expected_roots": original}).json()
+    assert stale["status"] == 409
+    assert core._entry_settings(core.yaml_load(profile))["roots"][0]["mode"] == "read"
+
+
 def test_generated_files_string_map_round_trip(env):
     _, profile, client = env
     value = {"generated.yaml": "source.yaml", "SOUL.md": "personality sources"}

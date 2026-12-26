@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Manage locations from the Drive page and settings, including read/write confirmation and gateway path checks.
+
 - Rename the visible page and plugin to Advanced Drive without changing its ID or route.
 - Configure profile settings in the plugin settings page. Shared drive settings remain read-only in named profiles.
 - Optionally open files or folders with one click. Both options default to off; item icons and right-click still select without opening.

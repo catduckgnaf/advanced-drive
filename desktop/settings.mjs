@@ -31,6 +31,48 @@ export function settingsPatch(draft, sharedReadonly = false) {
   return patch
 }
 
+// Freeze derived identities before a reorder or label edit can change them.
+export function stabilizeLocations(roots, keys) {
+  if (roots.length !== keys.length || keys.some(k => typeof k !== 'string' || !k))
+    throw new Error('Some locations are invalid. Correct the configuration before editing locations here.')
+  return roots.map((root, i) => {
+    const item = typeof root === 'string' ? { path: root } : { ...root }
+    if (item.key) {
+      const slug = String(item.key).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'drive'
+      const collisionKey = typeof item.key === 'string' && /^[a-z0-9][a-z0-9-]{39}-(?:[2-9]|[1-9][0-9]+)$/.test(item.key)
+      if ((collisionKey ? item.key : slug.slice(0, 40)) !== keys[i])
+        throw new Error('Some location keys are ambiguous. Correct the configuration before editing locations here.')
+    } else {
+      item.key = keys[i]
+    }
+    return item
+  })
+}
+
+// Update only fields exposed by the editor, retaining all other configuration.
+export function editLocation(original, changes, platform) {
+  const result = typeof original === 'string'
+    ? { path: original, mode: 'read' }
+    : original ? { ...original } : { mode: 'read' }
+  for (const field of ['label', 'path', 'type', 'mode']) {
+    if (Object.hasOwn(changes, field)) result[field] = changes[field]
+  }
+  if (Object.hasOwn(changes, 'localPath')) {
+    const previous = original?.local
+    const local = typeof previous === 'string'
+      ? Object.fromEntries(['windows', 'macos', 'linux'].map(os => [os, previous]))
+      : { ...(previous || {}) }
+    const current = local[platform]
+    const mapping = typeof current === 'string' ? { '': current } : { ...(current || {}) }
+    if (changes.localPath) mapping[''] = changes.localPath
+    else delete mapping['']
+    if (Object.keys(mapping).length) local[platform] = mapping
+    else delete local[platform]
+    result.local = local
+  }
+  return result
+}
+
 export function shouldActivate(settings, directory, clickCount) {
   return clickCount === 1 && (directory ? settings.single_click_folders === true : settings.single_click_files === true)
 }

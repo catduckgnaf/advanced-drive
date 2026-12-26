@@ -105,7 +105,22 @@ class Folder:
         self.parts = list(parts)
         self.fd = -1
         try:
-            fd = os.open(self.real_root, _DIR)
+            if root.kind == "hermes-soul":
+                if not CAN_WRITE:
+                    raise DriveError(501, "SOUL reading needs POSIX file APIs")
+                # Walk the configured path itself, never a realpath that may have
+                # been redirected by a symlink swap after root validation.
+                fd = os.open(root.path.anchor, _DIR | _NOFOLLOW)
+                try:
+                    for component in root.path.parts[1:]:
+                        nxt = os.open(component, _DIR | _NOFOLLOW, dir_fd=fd)
+                        os.close(fd)
+                        fd = nxt
+                except BaseException:
+                    os.close(fd)
+                    raise
+            else:
+                fd = os.open(self.real_root, _DIR)
         except OSError:
             raise DriveError(503, "the drive's folder is not reachable")
         try:
@@ -304,11 +319,20 @@ def read_text(key: str, rel: Any) -> dict:
         raise DriveError(404, "not a file")
     if st.st_size > MAX_TEXT_BYTES:
         raise DriveError(413, "file exceeds the 2 MiB text limit")
-    try:
-        with open(target, "rb") as fh:
-            raw = fh.read(MAX_TEXT_BYTES + 1)
-    except PermissionError:
-        raise DriveError(403, "permission denied")
+    if root.kind == "hermes-soul":
+        if not CAN_WRITE:  # O_NOFOLLOW and directory descriptors are required for a safe read too.
+            raise DriveError(501, "SOUL reading needs POSIX file APIs")
+        with Folder(root, []) as folder:
+            found = _read_leaf(folder, "SOUL.md")
+        if found is None:
+            raise DriveError(404, "file not found")
+        raw, st = found
+    else:
+        try:
+            with open(target, "rb") as fh:
+                raw = fh.read(MAX_TEXT_BYTES + 1)
+        except PermissionError:
+            raise DriveError(403, "permission denied")
     if b"\x00" in raw[:8192]:
         raise DriveError(415, "not a text file")
     text, clean = _decode(raw)
@@ -344,12 +368,15 @@ def _read_leaf(folder: Folder, name: str) -> Optional[tuple[bytes, os.stat_resul
         raise
     try:
         st = os.fstat(fd)
-        if not stat_mod.S_ISREG(st.st_mode):
-            raise DriveError(400, "not a file")
+        if not stat_mod.S_ISREG(st.st_mode) or (folder.root.kind == "hermes-soul" and st.st_nlink != 1):
+            raise DriveError(400, "not a private regular file")
         if st.st_size > MAX_TEXT_BYTES:
             raise DriveError(413, "file exceeds the 2 MiB text limit")
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            return fh.read(MAX_TEXT_BYTES + 1), st
+            raw = fh.read(MAX_TEXT_BYTES + 1)
+        if len(raw) > MAX_TEXT_BYTES:
+            raise DriveError(413, "file exceeds the 2 MiB text limit")
+        return raw, st
     finally:
         os.close(fd)
 
@@ -440,6 +467,8 @@ def check_text(key: str, rel: Any, text: Any, base: Optional[str] = None) -> dic
     """What a save would do, without writing: the diff against the file on disk (masked on the config drive),
     whether the text parses (YAML and JSON), and whether the file changed since ``base``."""
     root, target, rel = core.locate(key, rel)
+    if root.kind == "hermes-soul":
+        raise DriveError(403, "SOUL drives are read-only")
     if not isinstance(text, str):
         raise DriveError(400, "not text")
     try:
@@ -683,6 +712,8 @@ def trash_list(key: str) -> dict:
     roots, _cap = core.config()
     root = core.find_root(roots, key)
     days = core.trash_days()
+    if root.kind == "hermes-soul":
+        return {"ok": True, "entries": [], "days": days}
     out: list[dict] = []
     real = Path(os.path.realpath(root.path)) / core.TRASH
     if not real.is_dir() or real.is_symlink():

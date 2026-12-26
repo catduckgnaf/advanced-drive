@@ -33386,6 +33386,40 @@ function settingsPatch(draft, sharedReadonly = false) {
   }
   return patch;
 }
+function stabilizeLocations(roots, keys2) {
+  if (roots.length !== keys2.length || keys2.some((k3) => typeof k3 !== "string" || !k3))
+    throw new Error("Some locations are invalid. Correct the configuration before editing locations here.");
+  return roots.map((root, i3) => {
+    const item = typeof root === "string" ? { path: root } : { ...root };
+    if (item.key) {
+      const slug = String(item.key).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "drive";
+      const collisionKey = typeof item.key === "string" && /^[a-z0-9][a-z0-9-]{39}-(?:[2-9]|[1-9][0-9]+)$/.test(item.key);
+      if ((collisionKey ? item.key : slug.slice(0, 40)) !== keys2[i3])
+        throw new Error("Some location keys are ambiguous. Correct the configuration before editing locations here.");
+    } else {
+      item.key = keys2[i3];
+    }
+    return item;
+  });
+}
+function editLocation(original, changes2, platform) {
+  const result = typeof original === "string" ? { path: original, mode: "read" } : original ? { ...original } : { mode: "read" };
+  for (const field of ["label", "path", "type", "mode"]) {
+    if (Object.hasOwn(changes2, field)) result[field] = changes2[field];
+  }
+  if (Object.hasOwn(changes2, "localPath")) {
+    const previous = original?.local;
+    const local = typeof previous === "string" ? Object.fromEntries(["windows", "macos", "linux"].map((os2) => [os2, previous])) : { ...previous || {} };
+    const current = local[platform];
+    const mapping = typeof current === "string" ? { "": current } : { ...current || {} };
+    if (changes2.localPath) mapping[""] = changes2.localPath;
+    else delete mapping[""];
+    if (Object.keys(mapping).length) local[platform] = mapping;
+    else delete local[platform];
+    result.local = local;
+  }
+  return result;
+}
 function shouldActivate(settings, directory, clickCount) {
   return clickCount === 1 && (directory ? settings.single_click_folders === true : settings.single_click_files === true);
 }
@@ -100544,6 +100578,151 @@ function useDrives(ctx) {
   }, [ctx, load]);
   return { ...state, status, reload: load };
 }
+function LocationManager({ ctx, onChange }) {
+  const [roots, setRoots] = useState(null);
+  const [rawRoots, setRawRoots] = useState(null);
+  const [locked, setLocked] = useState(false);
+  const [editor, setEditor] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [suggestions, setSuggestions] = useState([]);
+  const load = useCallback(async () => {
+    const data = okOrThrow(await ctx.rest("/settings"));
+    const raw = Array.isArray(data.settings?.roots) ? data.settings.roots : [];
+    const stable = stabilizeLocations(raw, data.root_keys || []);
+    setRawRoots(raw);
+    setRoots(stable);
+    setLocked(data.shared_readonly === true);
+    $settings.set(data.settings);
+  }, [ctx]);
+  useEffect(() => {
+    load().catch((e3) => setError(String(e3?.message || e3)));
+  }, [load]);
+  useEffect(() => {
+    ctx.rest("/locations/suggestions").then(okOrThrow).then((data) => setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : [])).catch((e3) => setError(String(e3?.message || e3)));
+  }, [ctx]);
+  const persist = async (next) => {
+    setBusy(true);
+    setError("");
+    try {
+      await post(ctx, "/settings", { settings: { roots: next }, expected_roots: rawRoots });
+      await load();
+      if (onChange) await onChange();
+      return true;
+    } catch (e3) {
+      setError(String(e3?.message || e3));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const addSuggestion = async (suggestion) => {
+    if (busy || locked || !roots) return;
+    const item = { ...suggestion, mode: "read" };
+    setBusy(true);
+    setError("");
+    try {
+      await post(ctx, "/locations/check", item);
+    } catch (e3) {
+      setError(String(e3?.message || e3));
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    await persist([...roots, item]);
+  };
+  const open = (index) => {
+    const original = index == null ? null : roots[index];
+    const item = typeof original === "string" ? { path: original } : original || {};
+    const local = item.local;
+    const mapped = typeof local === "string" ? local : typeof local?.[OS] === "string" ? local[OS] : local?.[OS]?.[""] || "";
+    setEditor({ index, label: item.label || "", path: item.path || "", type: item.type || "files", mode: item.mode || "read", localPath: mapped, localChanged: false });
+  };
+  const update = (name, value) => setEditor((e3) => ({ ...e3, [name]: value }));
+  const confirmWrite = () => window.confirm("Enable read/write access? Files in this location can be changed. Direct edits to skills bypass Hermes skill approval.");
+  const save = async (ev) => {
+    ev.preventDefault();
+    if (busy || !editor || !roots) return;
+    const original = editor.index == null ? null : roots[editor.index];
+    if (editor.mode === "write" && (typeof original !== "object" || original?.mode !== "write" || original?.path !== editor.path || original?.type !== editor.type) && !confirmWrite(editor)) return;
+    const changes2 = { label: editor.label, path: editor.path, type: editor.type, mode: editor.mode };
+    if (editor.localChanged || !original && editor.localPath) changes2.localPath = editor.localPath;
+    const item = editLocation(original, changes2, OS);
+    setBusy(true);
+    setError("");
+    try {
+      await post(ctx, "/locations/check", item);
+    } catch (e3) {
+      setError(String(e3?.message || e3));
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    const next = roots.slice();
+    if (editor.index == null) next.push(item);
+    else next[editor.index] = item;
+    if (await persist(next)) setEditor(null);
+  };
+  const move = (index, delta) => {
+    const next = roots.slice(), target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    void persist(next);
+  };
+  const field = (name, label) => jsxs("label", { children: [label, jsx("input", {
+    className: "adr-input",
+    value: editor[name],
+    onChange: (e3) => {
+      update(name, e3.target.value);
+      if (name === "localPath") update("localChanged", true);
+    }
+  })] }, name);
+  return jsxs("section", { className: "adr-settings", children: [
+    jsx("h3", { children: "Manage locations" }),
+    error && jsx("p", { role: "alert", children: error }),
+    locked && jsx("p", { children: "Shared locations are read-only here. Edit them in the root profile or turn sharing off." }),
+    roots && roots.map((root, i3) => {
+      const item = typeof root === "string" ? { path: root } : root;
+      return jsxs("div", { children: [
+        jsx("span", { children: item.label || item.path }),
+        " ",
+        jsx(Button2, { size: "sm", disabled: busy || locked, onClick: () => open(i3), children: "Edit" }),
+        " ",
+        jsx(Button2, { size: "sm", disabled: busy || locked || i3 === 0, onClick: () => move(i3, -1), children: "\u2191" }),
+        " ",
+        jsx(Button2, { size: "sm", disabled: busy || locked || i3 === roots.length - 1, onClick: () => move(i3, 1), children: "\u2193" }),
+        " ",
+        jsx(Button2, { size: "sm", disabled: busy || locked, onClick: () => {
+          if (window.confirm("Remove this location from the list? Its files will not be touched.")) void persist(roots.filter((_3, n3) => n3 !== i3));
+        }, children: "Remove" }),
+        " ",
+        jsxs("label", { children: [jsx("input", {
+          type: "checkbox",
+          role: "switch",
+          checked: item.mode === "write",
+          disabled: busy || locked || item.type === "hermes-soul",
+          onChange: (e3) => {
+            if (e3.target.checked && !confirmWrite(item)) return;
+            const next = roots.slice();
+            next[i3] = editLocation(root, { mode: e3.target.checked ? "write" : "read" }, OS);
+            void persist(next);
+          }
+        }), " Read/write"] })
+      ] }, i3);
+    }),
+    jsx(Button2, { size: "sm", disabled: busy || locked || !roots, onClick: () => open(null), children: "Add location" }),
+    suggestions.map((item) => jsx(Button2, { size: "sm", disabled: busy || locked || !roots, onClick: () => addSuggestion(item), children: `Add ${item.label}` }, item.path)),
+    editor && jsxs("form", { className: "adr-settings", onSubmit: save, children: [
+      field("label", "Label"),
+      field("path", "Folder path on the gateway host"),
+      jsxs("label", { children: ["Type", jsx("select", { value: editor.type, onChange: (e3) => update("type", e3.target.value), children: (editor.type === "hermes-soul" ? ["files", "vault", "hermes-config", "hermes-soul"] : ["files", "vault", "hermes-config"]).map((type) => jsx("option", { value: type, children: type }, type)) })] }),
+      jsxs("label", { children: [jsx("input", { type: "checkbox", checked: editor.mode === "write", disabled: editor.type === "hermes-soul", onChange: (e3) => update("mode", e3.target.checked ? "write" : "read") }), " Read/write"] }),
+      field("localPath", "Path on this computer (optional)"),
+      jsx(Button2, { type: "submit", size: "sm", disabled: busy, children: "Save location" }),
+      jsx(Button2, { type: "button", size: "sm", disabled: busy, onClick: () => setEditor(null), children: "Cancel" })
+    ] })
+  ] });
+}
 function DrivePage({ ctx }) {
   const { drives, error, status, reload } = useDrives(ctx);
   useEffect(() => {
@@ -100592,7 +100771,10 @@ function DrivePage({ ctx }) {
     return jsx("div", { className: "adr", children: jsx("div", { className: "adr-center", children: error ? jsx(EmptyState, { title: "Drive unavailable", description: "The backend did not answer for this profile. Enable advanced-drive in it (hermes -p <profile> plugins enable advanced-drive) and restart the gateway once." }) : jsx(GlyphSpinner, { ariaLabel: "Loading" }) }) });
   }
   if (!drives.length) {
-    return jsx("div", { className: "adr", children: jsx("div", { className: "adr-center", children: jsx(EmptyState, { title: "No drives yet", description: CONFIG_HINT }) }) });
+    return jsx("div", { className: "adr", children: jsxs("div", { className: "adr-center", children: [
+      jsx(EmptyState, { title: "No drives yet", description: "Add a location to get started." }),
+      jsx(LocationManager, { ctx, onChange: reload })
+    ] }) });
   }
   const keys2 = drives.map((d3) => d3.key);
   let active = Array.isArray(shown) ? shown.filter((k3) => keys2.includes(k3)) : [];
@@ -100620,6 +100802,7 @@ function DrivePage({ ctx }) {
       }),
       jsx(Button2, { size: "sm", variant: "ghost", title: "Reload the drive list", onClick: () => reload(), children: "\u21BB" })
     ] }),
+    jsxs("details", { children: [jsx("summary", { children: "Manage locations" }), jsx(LocationManager, { ctx, onChange: reload })] }),
     jsx("div", { className: "adr-drives", children: drives.map((d3) => {
       const on2 = active.includes(d3.key);
       return jsxs("div", {
@@ -100683,7 +100866,7 @@ function DrivePage({ ctx }) {
   ] });
 }
 function SettingsPage({ ctx }) {
-  const { drives, error } = useDrives(ctx);
+  const { drives, error, reload } = useDrives(ctx);
   const [draft, setDraft] = useState(null);
   const [source, setSource] = useState("");
   const [sharedReadonly, setSharedReadonly] = useState(false);
@@ -100783,6 +100966,7 @@ function SettingsPage({ ctx }) {
       saved && jsx("p", { role: "status", children: "Settings saved." })
     ] }),
     jsx("h3", { children: "Drives for this profile" }),
+    jsx(LocationManager, { ctx, onChange: reload }),
     error && jsx("p", { children: `The backend did not answer: ${error}` }),
     drives && !drives.length && jsx("p", { children: "None configured yet." }),
     drives && drives.length > 0 && jsx("table", { children: jsxs("tbody", { children: [
