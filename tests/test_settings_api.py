@@ -64,6 +64,9 @@ def test_profile_save_without_config_store_preserves_other_data(env, monkeypatch
     {"roots": [{"path": "relative"}]}, {"unknown": True},
     {"generated_files": []}, {"generated_files": {"SOUL.md": 1}},
     {"generated_files": {"SOUL.md": None}},
+    {"browser_layout": "below"}, {"viewer_layout": "stacked"},
+    {"browser_layout": None}, {"viewer_layout": []},
+    {"browser_layout": True}, {"viewer_layout": 1},
 ])
 def test_invalid_values_do_not_write(env, patch):
     root, profile, client = env
@@ -72,6 +75,36 @@ def test_invalid_values_do_not_write(env, patch):
     assert result["ok"] is False
     assert result["status"] == 422
     assert (root.read_bytes(), profile.read_bytes()) == before
+
+
+def test_layout_defaults_and_partial_updates_round_trip(env):
+    _, profile, client = env
+    current = client.get("/settings").json()["settings"]
+    assert current["browser_layout"] == "stacked"
+    assert current["viewer_layout"] == "beside"
+    for patch in ({"browser_layout": "side-by-side"}, {"viewer_layout": "below"},
+                  {"single_click_files": True}):
+        assert post(client, patch)["ok"] is True
+    expected = {"browser_layout": "side-by-side", "viewer_layout": "below"}
+    for key, value in expected.items():
+        assert core._entry_settings(core.yaml_load(profile))[key] == value
+        assert client.get("/settings").json()["settings"][key] == value
+    result = post(client, {"browser_layout": "stacked", "viewer_layout": "beside"})
+    assert result["ok"] is True
+    assert result["settings"]["browser_layout"] == "stacked"
+    assert result["settings"]["viewer_layout"] == "beside"
+
+
+def test_shared_profile_layout_is_local_and_writable(env):
+    root, profile, client = env
+    write_config(root, config({"browser_layout": "stacked", "viewer_layout": "beside"}))
+    write_config(profile, config({"shared_settings": True}))
+    before = root.read_bytes()
+    result = post(client, {"browser_layout": "side-by-side", "viewer_layout": "below"})
+    assert result["ok"] is True
+    assert client.get("/settings").json()["settings"]["browser_layout"] == "side-by-side"
+    assert client.get("/settings").json()["settings"]["viewer_layout"] == "below"
+    assert root.read_bytes() == before
 
 
 def test_settings_exposes_existing_effective_location_keys(env):
