@@ -304,11 +304,20 @@ def read_text(key: str, rel: Any) -> dict:
         raise DriveError(404, "not a file")
     if st.st_size > MAX_TEXT_BYTES:
         raise DriveError(413, "file exceeds the 2 MiB text limit")
-    try:
-        with open(target, "rb") as fh:
-            raw = fh.read(MAX_TEXT_BYTES + 1)
-    except PermissionError:
-        raise DriveError(403, "permission denied")
+    if root.kind == "hermes-soul":
+        if not CAN_WRITE:  # O_NOFOLLOW and directory descriptors are required for a safe read too.
+            raise DriveError(501, "SOUL reading needs POSIX file APIs")
+        with Folder(root, []) as folder:
+            found = _read_leaf(folder, "SOUL.md")
+        if found is None:
+            raise DriveError(404, "file not found")
+        raw, st = found
+    else:
+        try:
+            with open(target, "rb") as fh:
+                raw = fh.read(MAX_TEXT_BYTES + 1)
+        except PermissionError:
+            raise DriveError(403, "permission denied")
     if b"\x00" in raw[:8192]:
         raise DriveError(415, "not a text file")
     text, clean = _decode(raw)
@@ -440,6 +449,8 @@ def check_text(key: str, rel: Any, text: Any, base: Optional[str] = None) -> dic
     """What a save would do, without writing: the diff against the file on disk (masked on the config drive),
     whether the text parses (YAML and JSON), and whether the file changed since ``base``."""
     root, target, rel = core.locate(key, rel)
+    if root.kind == "hermes-soul":
+        raise DriveError(403, "SOUL drives are read-only")
     if not isinstance(text, str):
         raise DriveError(400, "not text")
     try:
