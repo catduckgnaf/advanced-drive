@@ -49,6 +49,32 @@ test('dragging a divider trades space only between its two sections and keeps a 
   assert.deepEqual(w, [0.4, 0.3, 0.3])
 })
 
+test('small pairs share their available weight without producing negative sizes', () => {
+  const weights = [0.95, 0.02, 0.03]
+  for (const ratio of [-1, 0, 0.5, 1, 2, NaN]) {
+    const moved = resizePair(weights, 1, ratio)
+    assert.equal(moved[0], weights[0])
+    assert.ok(moved[1] > 0 && moved[2] > 0)
+    assert.ok(Math.abs(moved[1] - 0.025) < 1e-9)
+    assert.ok(Math.abs(moved[1] + moved[2] - 0.05) < 1e-9)
+  }
+  assert.deepEqual(weights, [0.95, 0.02, 0.03])
+})
+
+test('pairs at or above twice the minimum preserve the normal clamp', () => {
+  for (const pair of [2 * MIN_SHARE, 0.3]) {
+    const weights = [pair / 2, pair / 2, 1 - pair]
+    const left = resizePair(weights, 0, 0)
+    const right = resizePair(weights, 0, 1)
+    assert.ok(Math.abs(left[0] - MIN_SHARE) < 1e-9)
+    assert.ok(Math.abs(right[1] - MIN_SHARE) < 1e-9)
+    assert.ok(Math.abs(left[0] + left[1] - pair) < 1e-9)
+    assert.ok(Math.abs(right[0] + right[1] - pair) < 1e-9)
+    assert.equal(left[2], weights[2])
+    assert.equal(right[2], weights[2])
+  }
+})
+
 test('stored section sizes fall back to even when unusable', () => {
   assert.deepEqual(storedWeights([1, 3], 2), [0.25, 0.75])
   assert.deepEqual(storedWeights([1, 3], 3), [1 / 3, 1 / 3, 1 / 3])

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { readFile } from 'node:fs/promises'
+import { layoutPatch, layoutPreferences } from '../desktop/layout.mjs'
 
 const src = await readFile(new URL('../desktop/plugin.src.js', import.meta.url), 'utf8')
 const body = src.slice(src.indexOf('  const search = async () => {'), src.indexOf('  const onKeyDown =', src.indexOf('  const search = async () => {'))
@@ -37,6 +38,59 @@ test('invalidating a pending search on navigation prevents it landing', async ()
   h.requests[0].resolve({ entries: [{ path: 'old' }] }); await pending
   assert.equal(h.states.length, 1)
   assert.equal(h.states[0].loading, true)
+})
+
+test('missing-folder fallback invalidates pending search and clears old operations', async () => {
+  const h = harness(), pending = h.search('old')
+  let currentPath = 'missing', selection = {}, menu = {}, results = {}, text = 'old'
+  const reqId = { current: 0 }
+  const goBody = src.slice(src.indexOf('  const go = useCallback('), src.indexOf('\n\n  const load = useCallback', src.indexOf('  const go = useCallback(')))
+  const makeGo = new Function('useCallback', 'searchId', 'reqId', 'path', 'setResults', 'setSearchText', 'setSel', 'setMenu', 'setPath', `${goBody}; return go`)
+  const go = makeGo(fn => fn, h.searchId, reqId, currentPath, v => { results = v }, v => { text = v }, v => { selection = v }, v => { menu = v }, v => { currentPath = v })
+  const loadBody = src.slice(src.indexOf('  const load = useCallback(async p => {'), src.indexOf('\n\n  useEffect(() => { void load(path)', src.indexOf('  const load = useCallback(async p => {')))
+  const makeLoad = new Function('useCallback', 'reqId', 'setState', 'ctx', 'drive', 'hidden', 'unwrap', 'pathKey', 'go', `${loadBody}; return load`)
+  const load = makeLoad(fn => fn, reqId, () => {}, { rest: () => Promise.reject(new Error('not found')) }, { key: 'docs' }, false, v => v, 'path:docs', go)
+  await load('missing')
+  assert.equal(currentPath, '')
+  assert.equal(selection, null); assert.equal(menu, null); assert.equal(results, null); assert.equal(text, '')
+  h.requests[0].resolve({ entries: [{ path: 'old' }] }); await pending
+  assert.equal(h.states.length, 1)
+})
+
+test('folder rows are gated by the path that produced them', () => {
+  assert.match(src, /setState\(\{ loading: false, data, path: p \}\)/)
+  assert.match(src, /else if \(state\.path !== path\) \{\s*body = jsx\('div', \{ className: 'adr-note', children: 'Loading…' \}\)/)
+  assert.match(src, /setSel\(null\); setMenu\(null\)/)
+})
+
+test('focus does not overwrite an optimistic layout while its save is pending', async () => {
+  const hook = src.slice(src.indexOf('function useLayoutPreferences(ctx)'), src.indexOf('\nfunction LayoutControls', src.indexOf('function useLayoutPreferences(ctx)')))
+  let layout, focus, resolveSave, reads = 0
+  const useState = initial => {
+    let value = typeof initial === 'function' ? initial() : initial
+    if (typeof value === 'object') layout = value
+    return [value, next => { value = typeof next === 'function' ? next(value) : next; if (typeof value === 'object') layout = value }]
+  }
+  const ctx = {
+    rest: () => { reads++; return Promise.resolve({ settings: {} }) },
+    addEventListener: (_window, _event, fn) => { focus = fn; return () => {} }
+  }
+  const post = () => new Promise(resolve => { resolveSave = resolve })
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  const useLayout = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, post, x => x, {})
+  const [, update] = useLayout(ctx)
+  await Promise.resolve(); await Promise.resolve()
+  update('viewer', 'below')
+  await Promise.resolve(); await Promise.resolve()
+  focus()
+  await Promise.resolve(); await Promise.resolve()
+  assert.equal(layout.viewer, 'below')
+  assert.equal(reads, 1)
+  resolveSave({})
+  await new Promise(resolve => setImmediate(resolve))
+  focus()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reads, 2)
 })
 
 test('filter and search are distinct labelled inputs', () => {

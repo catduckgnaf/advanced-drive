@@ -1109,6 +1109,11 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   const searchId = useRef(0)
   const writable = Boolean(drive.writable) && drive.type !== 'hermes-config'
   const isVault = drive.type === 'vault'
+  const go = useCallback(p => {
+    searchId.current++; setResults(null); setSearchText(''); setSel(null); setMenu(null)
+    if (p !== path) reqId.current++
+    setPath(p)
+  }, [path])
 
   const load = useCallback(async p => {
     const id = ++reqId.current
@@ -1117,24 +1122,23 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
       const q = `?root=${encodeURIComponent(drive.key)}&path=${encodeURIComponent(p)}${hidden ? '&hidden=true' : ''}`
       const data = unwrap(await ctx.rest(`/list${q}`))
       if (id !== reqId.current) return
-      setState({ loading: false, data })
+      setState({ loading: false, data, path: p })
       ctx.storage.set(pathKey, data.path || '')
     } catch (err) {
       if (id !== reqId.current) return
       const msg = String(err?.message || err)
       // A remembered folder that is gone (renamed, unmounted) falls back to the drive's top.
-      if (p && /not a folder|outside|not found/i.test(msg)) { setPath(''); return }
-      setState({ loading: false, error: msg })
+      if (p && /not a folder|outside|not found/i.test(msg)) { go(''); return }
+      setState({ loading: false, error: msg, path: p })
     }
-  }, [ctx, drive.key, pathKey, hidden])
+  }, [ctx, drive.key, pathKey, hidden, go])
 
   useEffect(() => { void load(path) }, [path, load, tick])
   useEffect(() => { setSel(null); setFilter(''); setSearchText(''); setResults(null) }, [path, drive.key])
   useEffect(() => () => { searchId.current++ }, [drive.key])
 
-  const go = p => { searchId.current++; setResults(null); setSearchText(''); setPath(p) }
   const crumbs = path ? path.split('/') : []
-  const base = state.data?.abs || drive.root
+  const base = (state.path === path && state.data?.abs) || drive.root
   const itemFor = e => ({ rel: path ? `${path}/${e.name}` : e.name, abs: `${base.replace(/\/$/, '')}/${e.name}`, dir: e.dir })
   const ops = useMemo(() => fileOps(ctx, drive, { onPreview, path, setSel }), [ctx, drive, onPreview, path])
 
@@ -1271,6 +1275,8 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
       results.data && !rows.length && jsx('div', { className: 'adr-note', children: isVault ? 'No note matches.' : 'No file matches.' }),
       results.data?.partial && jsx('div', { className: 'adr-note', children: 'Search incomplete; some matches may be missing.' })
     ] })
+  } else if (state.path !== path) {
+    body = jsx('div', { className: 'adr-note', children: 'Loading…' })
   } else if (state.error) {
     body = jsx('div', { className: 'adr-note', children: `Could not list this folder: ${state.error}` })
   } else if (!state.data) {
@@ -1539,9 +1545,11 @@ function useLayoutPreferences(ctx) {
   const [error, setError] = useState('')
   const version = useRef(0)
   const queue = useRef(Promise.resolve())
+  const pending = useRef(0)
   useEffect(() => {
     let active = true
     const load = () => {
+      if (pending.current) return
       const at = version.current
       void ctx.rest('/settings').then(okOrThrow).then(data => {
         if (active && at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
@@ -1554,6 +1562,7 @@ function useLayoutPreferences(ctx) {
   const update = (key, value) => {
     const patch = layoutPatch(key, value)
     const at = ++version.current
+    pending.current++
     setLayout(current => ({ ...current, [key]: value }))
     setError('')
     queue.current = queue.current.catch(() => {}).then(() => post(ctx, '/settings', { settings: patch }))
@@ -1563,7 +1572,7 @@ function useLayoutPreferences(ctx) {
           const data = okOrThrow(await ctx.rest('/settings'))
           if (at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
         } catch { /* Keep the current controls and report the save error. */ }
-      })
+      }).finally(() => { pending.current-- })
   }
   return [layout, update, error]
 }

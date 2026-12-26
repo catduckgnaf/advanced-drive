@@ -579,85 +579,133 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
     import time
     from . import configdrive, fsops
 
+    deadline = time.monotonic() + SEARCH_MAX_SECONDS
     roots, _cap = config()
     root = find_root(roots, key)
     query = str(query or "").strip()
     if len(query) > 200:
         raise DriveError(400, "search query too long")
-    _target, path = resolve(root, path)
+    path = clean_rel(path)
     start = path.split("/") if path else []
+    if len(start) > SEARCH_MAX_DEPTH:
+        raise DriveError(400, "search start path too deep")
+    if start and start[0] == TRASH:
+        raise DriveError(404, "not found")
     for i, name in enumerate(start):
         if not configdrive._name_ok(name) or not _shown(root, "/".join(start[:i]), name, True):
             raise DriveError(404, "not found")
     result = {"root": root.key, "query": query, "entries": [], "partial": False}
     if not fsops.CAN_WRITE or os.scandir not in os.supports_fd:
         raise DriveError(501, "filename search needs POSIX directory APIs")
-    # Check the starting folder even for an empty query; do not follow links or mounts.
-    try:
-        with fsops.Folder(root, start):
-            pass
-    except OSError:
-        raise DriveError(503, "cannot read the folder")
-    if not query:
+    if time.monotonic() >= deadline:
+        result["partial"] = True
         return result
 
-    deadline = time.monotonic() + SEARCH_MAX_SECONDS
-    pending = [start]
-    seen = 0
-    needle = query.casefold()
-    while pending:
-        if time.monotonic() >= deadline:
-            result["partial"] = True
-            break
-        parts = pending.pop()
-        rel = "/".join(parts)
+    # Pin the root before validating it again. Never reopen its pathname during
+    # traversal: it may be replaced with a symlink after the initial guard.
+    with fsops.Folder(root, []) as pinned:
+        if root.kind not in ("hermes-config", "hermes-soul"):
+            fd_path = Path(f"/proc/self/fd/{pinned.fd}")
+            try:
+                if not os.path.samefile(fd_path, root.path):
+                    raise DriveError(503, "the drive changed during search")
+                if _holds_hermes_home(root._replace(path=fd_path)):
+                    raise DriveError(403, "this drive contains the Hermes home folder")
+                if not os.path.samefile(fd_path, root.path):
+                    raise DriveError(503, "the drive changed during search")
+            except OSError:
+                raise DriveError(503, "cannot validate the drive folder")
+
+        def open_parts(parts):
+            fd = os.dup(pinned.fd)
+            try:
+                for name in parts:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                    nxt = os.open(name, fsops._DIR | fsops._NOFOLLOW, dir_fd=fd)
+                    os.close(fd)
+                    fd = nxt
+                    if os.fstat(fd).st_dev != pinned.dev:
+                        raise OSError("another filesystem is mounted on that path")
+                return fd
+            except BaseException:
+                os.close(fd)
+                raise
+
         try:
-            with fsops.Folder(root, parts) as folder, os.scandir(folder.fd) as entries:
-                for entry in entries:
-                    if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline:
-                        result["partial"] = True
-                        break
-                    seen += 1
-                    name = entry.name
-                    if not configdrive._name_ok(name):
-                        continue
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        result["partial"] = True
-                        continue
-                    if stat_mod.S_ISLNK(st.st_mode):
-                        continue
-                    is_dir = stat_mod.S_ISDIR(st.st_mode)
-                    if not is_dir and not stat_mod.S_ISREG(st.st_mode):
-                        continue
-                    if root.kind == "hermes-soul" and st.st_nlink != 1:
-                        continue
-                    if not _shown(root, rel, name, is_dir):
-                        continue
-                    # Match Folder's filesystem confinement before showing or visiting a mount.
-                    if is_dir and st.st_dev != folder.dev:
-                        result["partial"] = True
-                        continue
-                    path = f"{rel}/{name}" if rel else name
-                    if needle in name.casefold():
-                        if len(result["entries"]) >= SEARCH_MAX_RESULTS:
+            start_fd = open_parts(start)
+            os.close(start_fd)
+        except TimeoutError:
+            result["partial"] = True
+            return result
+        except FileNotFoundError:
+            raise DriveError(404, "no such folder")
+        except OSError:
+            raise DriveError(503, "cannot read the folder")
+        if not query:
+            return result
+
+        pending = [start]
+        seen = 0
+        needle = query.casefold()
+        while pending:
+            if time.monotonic() >= deadline:
+                result["partial"] = True
+                break
+            parts = pending.pop()
+            rel = "/".join(parts)
+            try:
+                fd = open_parts(parts)
+                try:
+                    with os.scandir(fd) as entries:
+                        for entry in entries:
+                            if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline:
+                                result["partial"] = True
+                                break
+                            seen += 1
+                            name = entry.name
+                            if not configdrive._name_ok(name):
+                                continue
+                            try:
+                                st = entry.stat(follow_symlinks=False)
+                            except OSError:
+                                result["partial"] = True
+                                continue
+                            if stat_mod.S_ISLNK(st.st_mode):
+                                continue
+                            is_dir = stat_mod.S_ISDIR(st.st_mode)
+                            if not is_dir and not stat_mod.S_ISREG(st.st_mode):
+                                continue
+                            if root.kind == "hermes-soul" and st.st_nlink != 1:
+                                continue
+                            if not _shown(root, rel, name, is_dir):
+                                continue
+                            if is_dir and st.st_dev != pinned.dev:
+                                result["partial"] = True
+                                continue
+                            child = f"{rel}/{name}" if rel else name
+                            if needle in name.casefold():
+                                if len(result["entries"]) >= SEARCH_MAX_RESULTS:
+                                    result["partial"] = True
+                                    break
+                                result["entries"].append({"name": name, "path": child, "dir": is_dir})
+                            if is_dir:
+                                if len(parts) - len(start) >= SEARCH_MAX_DEPTH:
+                                    result["partial"] = True
+                                else:
+                                    pending.append(parts + [name])
+                        if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline or len(result["entries"]) >= SEARCH_MAX_RESULTS:
                             result["partial"] = True
                             break
-                        result["entries"].append({"name": name, "path": path, "dir": is_dir})
-                    if is_dir:
-                        if len(parts) - len(start) >= SEARCH_MAX_DEPTH:
-                            result["partial"] = True
-                        else:
-                            pending.append(parts + [name])
-                if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline or len(result["entries"]) >= SEARCH_MAX_RESULTS:
-                    # Stopping at the bound may leave more matches or directories unvisited.
-                    result["partial"] = True
-                    break
-        except (OSError, DriveError):
-            if parts == start:
-                raise DriveError(503, "the search folder is not reachable")
-            result["partial"] = True
+                finally:
+                    os.close(fd)
+            except TimeoutError:
+                result["partial"] = True
+                break
+            except (OSError, DriveError):
+                if parts == start:
+                    raise DriveError(503, "the search folder is not reachable")
+                result["partial"] = True
     return result
 
 

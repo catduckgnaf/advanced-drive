@@ -69,12 +69,13 @@ export function canResize(collapsed, i) {
 }
 
 /** New weights after dragging the divider between sections i and i + 1 to `ratio` (0 to 1) of the way down the
- *  pair. Only those two trade space; each keeps at least MIN_SHARE. */
+ *  pair. Only those two trade space; each keeps at least MIN_SHARE when the pair is large enough. */
 export function resizePair(weights, i, ratio) {
   const w = weights.slice()
   const pair = w[i] + w[i + 1]
+  const minimum = Math.min(MIN_SHARE, pair / 2)
   const at = Number.isFinite(ratio) ? ratio * pair : pair / 2
-  w[i] = Math.min(pair - MIN_SHARE, Math.max(MIN_SHARE, at))
+  w[i] = Math.min(pair - minimum, Math.max(minimum, at))
   w[i + 1] = pair - w[i]
   return w
 }
