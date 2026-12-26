@@ -100798,6 +100798,7 @@ function useLayoutPreferences(ctx) {
   const version2 = useRef(0);
   const queue = useRef(Promise.resolve());
   const pending = useRef(0);
+  const needsReconcile = useRef(false);
   useEffect(() => {
     let active = true;
     const load = () => {
@@ -100818,20 +100819,26 @@ function useLayoutPreferences(ctx) {
   }, [ctx]);
   const update = (key, value) => {
     const patch = layoutPatch(key, value);
-    const at3 = ++version2.current;
+    ++version2.current;
     pending.current++;
     setLayout((current) => ({ ...current, [key]: value }));
     setError("");
     queue.current = queue.current.catch(() => {
-    }).then(() => post(ctx, "/settings", { settings: patch })).catch(async (e3) => {
+    }).then(() => post(ctx, "/settings", { settings: patch })).catch((e3) => {
+      needsReconcile.current = true;
       setError(`Could not save layout: ${String(e3?.message || e3)}`);
+    }).finally(async () => {
+      pending.current--;
+      if (pending.current || !needsReconcile.current) return;
+      const at3 = version2.current;
       try {
         const data = okOrThrow(await ctx.rest("/settings"));
-        if (at3 === version2.current && data?.settings) setLayout(layoutPreferences(data.settings));
+        if (!pending.current && at3 === version2.current && data?.settings) {
+          setLayout(layoutPreferences(data.settings));
+          needsReconcile.current = false;
+        }
       } catch {
       }
-    }).finally(() => {
-      pending.current--;
     });
   };
   return [layout, update, error];
