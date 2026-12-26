@@ -562,6 +562,89 @@ def root_status(key: str) -> dict:
     return {"key": r.key, "root": r.path.as_posix(), "exists": ok}
 
 
+# Filename search is deliberately independent of the vault's content search.
+SEARCH_MAX_RESULTS = 200
+SEARCH_MAX_ENTRIES = 10000
+SEARCH_MAX_DEPTH = 20
+SEARCH_MAX_SECONDS = 2.0
+
+
+def search_filenames(key: str, query: str = "") -> dict:
+    """Search visible names only. Limits are cooperative between filesystem calls."""
+    import time
+    from . import configdrive, fsops
+
+    roots, _cap = config()
+    root = find_root(roots, key)
+    query = str(query or "").strip()
+    if len(query) > 200:
+        raise DriveError(400, "search query too long")
+    result = {"root": root.key, "query": query, "entries": [], "partial": False}
+    if not query:
+        return result
+    if not fsops.CAN_WRITE or os.scandir not in os.supports_fd:
+        raise DriveError(501, "filename search needs POSIX directory APIs")
+
+    deadline = time.monotonic() + SEARCH_MAX_SECONDS
+    pending = [[]]
+    seen = 0
+    needle = query.casefold()
+    while pending:
+        if time.monotonic() >= deadline:
+            result["partial"] = True
+            break
+        parts = pending.pop()
+        rel = "/".join(parts)
+        try:
+            with fsops.Folder(root, parts) as folder, os.scandir(folder.fd) as entries:
+                for entry in entries:
+                    if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline:
+                        result["partial"] = True
+                        break
+                    seen += 1
+                    name = entry.name
+                    if not configdrive._name_ok(name):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        result["partial"] = True
+                        continue
+                    if stat_mod.S_ISLNK(st.st_mode):
+                        continue
+                    is_dir = stat_mod.S_ISDIR(st.st_mode)
+                    if not is_dir and not stat_mod.S_ISREG(st.st_mode):
+                        continue
+                    if root.kind == "hermes-soul" and st.st_nlink != 1:
+                        continue
+                    if not _shown(root, rel, name, is_dir):
+                        continue
+                    # Match Folder's filesystem confinement before showing or visiting a mount.
+                    if is_dir and st.st_dev != folder.dev:
+                        result["partial"] = True
+                        continue
+                    path = f"{rel}/{name}" if rel else name
+                    if needle in name.casefold():
+                        if len(result["entries"]) >= SEARCH_MAX_RESULTS:
+                            result["partial"] = True
+                            break
+                        result["entries"].append({"name": name, "path": path, "dir": is_dir})
+                    if is_dir:
+                        if len(parts) >= SEARCH_MAX_DEPTH:
+                            result["partial"] = True
+                        else:
+                            pending.append(parts + [name])
+                if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline or len(result["entries"]) >= SEARCH_MAX_RESULTS:
+                    # Stopping at the bound may leave more matches or directories unvisited.
+                    result["partial"] = True
+                    break
+        except (OSError, DriveError):
+            if not parts:
+                raise DriveError(503, "the drive's folder is not reachable")
+            result["partial"] = True
+    return result
+
+
 def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
     """One folder of a drive: folders first, then files, capped at ``max_entries`` (only files are cut).
     Symlinks whose target is missing are ``link: broken``; ones leading outside the drive are

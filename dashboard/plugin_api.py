@@ -143,6 +143,12 @@ def image(root: str, path: str = Query(max_length=1024)) -> dict:
     return _call(lambda: _core().image(root, path))
 
 
+@router.get("/filenames")
+def filenames(root: str, q: str = Query(default="", max_length=200)) -> dict:
+    """Recursive name-only search; ``partial`` means some entries were not examined."""
+    return _call(lambda: _core().search_filenames(root, q))
+
+
 @router.get("/search")
 def search(root: str, q: str = Query(default="", max_length=200)) -> dict:
     return _call(lambda: _core().search(root, q))
