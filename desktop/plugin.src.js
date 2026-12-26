@@ -1134,6 +1134,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   }, [ctx, drive.key, pathKey, hidden, go])
 
   useEffect(() => { void load(path) }, [path, load, tick])
+  useEffect(() => { searchId.current++; setResults(null) }, [tick])
   useEffect(() => { setSel(null); setFilter(''); setSearchText(''); setResults(null) }, [path, drive.key])
   useEffect(() => () => { searchId.current++ }, [drive.key])
 
@@ -1551,7 +1552,7 @@ function useLayoutPreferences(ctx) {
     let active = true
     const load = () => {
       if (pending.current) return
-      const at = version.current
+      const at = ++version.current
       void ctx.rest('/settings').then(okOrThrow).then(data => {
         if (active && at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
       }).catch(e => { if (active) setError(String(e?.message || e)) })

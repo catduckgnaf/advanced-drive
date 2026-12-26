@@ -158,6 +158,29 @@ test('a new update during reconciliation invalidates the stale read', async () =
   assert.deepEqual(layout, { viewer: 'beside', browsers: 'side-by-side' })
 })
 
+test('a newer focus settings read wins over an older response', async () => {
+  const hook = src.slice(src.indexOf('function useLayoutPreferences(ctx)'), src.indexOf('\nfunction LayoutControls', src.indexOf('function useLayoutPreferences(ctx)')))
+  let layout, focus
+  const useState = initial => {
+    let value = typeof initial === 'function' ? initial() : initial
+    if (typeof value === 'object') layout = value
+    return [value, next => { value = typeof next === 'function' ? next(value) : next; if (typeof value === 'object') layout = value }]
+  }
+  const reads = []
+  const ctx = { rest: () => new Promise(resolve => reads.push(resolve)), addEventListener: (_w, _e, fn) => { focus = fn; return () => {} } }
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, () => {}, x => x, {})(ctx)
+  focus()
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  reads[1]({ settings: { viewer_layout: 'below' } }); await flush()
+  reads[0]({ settings: {} }); await flush()
+  assert.equal(layout.viewer, 'below')
+})
+
+test('file changes invalidate in-flight and displayed search results', () => {
+  assert.match(src, /useEffect\(\(\) => \{ searchId\.current\+\+; setResults\(null\) \}, \[tick\]\)/)
+})
+
 test('filter and search are distinct labelled inputs', () => {
   assert.match(src, /placeholder: 'Filter', 'aria-label': `Filter/)
   assert.match(src, /placeholder: 'Search',[\s\S]*?'aria-label': `Search/)
