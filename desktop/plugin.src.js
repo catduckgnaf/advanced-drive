@@ -21,7 +21,7 @@ import {
 import { renderAsync as renderDocx } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import { secureLinks } from './doclinks.mjs'
-import { settingsDraft, settingsPatch, shouldActivate } from './settings.mjs'
+import { editLocation, settingsDraft, settingsPatch, shouldActivate } from './settings.mjs'
 import { getDocument as getPdf } from 'pdfjs-dist/build/pdf.min.mjs'
 import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs'
 
@@ -1408,6 +1408,92 @@ function useDrives(ctx) {
   return { ...state, status, reload: load }
 }
 
+function LocationManager({ ctx, onChange }) {
+  const [roots, setRoots] = useState(null)
+  const [locked, setLocked] = useState(false)
+  const [editor, setEditor] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const load = useCallback(async () => {
+    const data = okOrThrow(await ctx.rest('/settings'))
+    setRoots(Array.isArray(data.settings?.roots) ? data.settings.roots : [])
+    setLocked(data.shared_readonly === true)
+    $settings.set(data.settings)
+  }, [ctx])
+  useEffect(() => { load().catch(e => setError(String(e?.message || e))) }, [load])
+  const persist = async next => {
+    setBusy(true); setError('')
+    try {
+      await post(ctx, '/settings', { settings: { roots: next } })
+      await load()
+      if (onChange) await onChange()
+      return true
+    } catch (e) { setError(String(e?.message || e)); return false }
+    finally { setBusy(false) }
+  }
+  const open = index => {
+    const original = index == null ? null : roots[index]
+    const item = typeof original === 'string' ? { path: original } : (original || {})
+    const local = item.local
+    const mapped = typeof local === 'string' ? local : typeof local?.[OS] === 'string' ? local[OS] : local?.[OS]?.[''] || ''
+    setEditor({ index, label: item.label || '', path: item.path || '', type: item.type || 'files', mode: item.mode || 'read', localPath: mapped, localChanged: false })
+  }
+  const update = (name, value) => setEditor(e => ({ ...e, [name]: value }))
+  const confirmWrite = item => window.confirm('Enable read/write access? Files in this location can be changed.' +
+    (/skills/i.test(item.path) ? ' Direct edits to skills bypass Hermes skill approval.' : ''))
+  const save = async ev => {
+    ev.preventDefault()
+    if (busy || !editor || !roots) return
+    const original = editor.index == null ? null : roots[editor.index]
+    if (editor.mode === 'write' && (typeof original !== 'object' || original?.mode !== 'write' || original?.path !== editor.path || original?.type !== editor.type) && !confirmWrite(editor)) return
+    const changes = { label: editor.label, path: editor.path, type: editor.type, mode: editor.mode }
+    if (editor.localChanged || (!original && editor.localPath)) changes.localPath = editor.localPath
+    const item = editLocation(original, changes, OS)
+    setBusy(true); setError('')
+    try { await post(ctx, '/locations/check', item) }
+    catch (e) { setError(String(e?.message || e)); setBusy(false); return }
+    setBusy(false)
+    const next = roots.slice()
+    if (editor.index == null) next.push(item); else next[editor.index] = item
+    if (await persist(next)) setEditor(null)
+  }
+  const move = (index, delta) => {
+    const next = roots.slice(), target = index + delta
+    if (target < 0 || target >= next.length) return
+    ;[next[index], next[target]] = [next[target], next[index]]
+    void persist(next)
+  }
+  const field = (name, label) => jsxs('label', { children: [label, jsx('input', { className: 'adr-input', value: editor[name],
+    onChange: e => { update(name, e.target.value); if (name === 'localPath') update('localChanged', true) } })] }, name)
+  return jsxs('section', { className: 'adr-settings', children: [
+    jsx('h3', { children: 'Manage locations' }),
+    error && jsx('p', { role: 'alert', children: error }),
+    locked && jsx('p', { children: 'Shared locations are read-only here. Edit them in the root profile or turn sharing off.' }),
+    roots && roots.map((root, i) => {
+      const item = typeof root === 'string' ? { path: root } : root
+      return jsxs('div', { children: [
+        jsx('span', { children: item.label || item.path }), ' ',
+        jsx(Button, { size: 'sm', disabled: busy || locked, onClick: () => open(i), children: 'Edit' }), ' ',
+        jsx(Button, { size: 'sm', disabled: busy || locked || i === 0, onClick: () => move(i, -1), children: '↑' }), ' ',
+        jsx(Button, { size: 'sm', disabled: busy || locked || i === roots.length - 1, onClick: () => move(i, 1), children: '↓' }), ' ',
+        jsx(Button, { size: 'sm', disabled: busy || locked, onClick: () => { if (window.confirm('Remove this location from the list? Its files will not be touched.')) void persist(roots.filter((_, n) => n !== i)) }, children: 'Remove' }), ' ',
+        jsxs('label', { children: [jsx('input', { type: 'checkbox', role: 'switch', checked: item.mode === 'write', disabled: busy || locked,
+          onChange: e => { if (e.target.checked && !confirmWrite(item)) return; const next = roots.slice(); next[i] = editLocation(root, { mode: e.target.checked ? 'write' : 'read' }, OS); void persist(next) } }), ' Read/write'] })
+      ] }, i)
+    }),
+    jsx(Button, { size: 'sm', disabled: busy || locked || !roots, onClick: () => open(null), children: 'Add location' }),
+    editor && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [
+      field('label', 'Label'), field('path', 'Folder path on the gateway host'),
+      jsxs('label', { children: ['Type', jsx('select', { value: editor.type, onChange: e => update('type', e.target.value), children:
+        ['files', 'vault', 'hermes-config'].map(type => jsx('option', { value: type, children: type }, type)) })] }),
+      jsxs('label', { children: [jsx('input', { type: 'checkbox', checked: editor.mode === 'write', onChange: e => update('mode', e.target.checked ? 'write' : 'read') }), ' Read/write'] }),
+      field('localPath', 'Path on this computer (optional)'),
+      jsx(Button, { type: 'submit', size: 'sm', disabled: busy, children: 'Save location' }),
+      jsx(Button, { type: 'button', size: 'sm', disabled: busy, onClick: () => setEditor(null), children: 'Cancel' })
+    ] })
+  ] })
+}
+
 function DrivePage({ ctx }) {
   const { drives, error, status, reload } = useDrives(ctx)
   useEffect(() => {
@@ -1444,8 +1530,9 @@ function DrivePage({ ctx }) {
       : jsx(GlyphSpinner, { ariaLabel: 'Loading' }) }) })
   }
   if (!drives.length) {
-    return jsx('div', { className: 'adr', children: jsx('div', { className: 'adr-center', children:
-      jsx(EmptyState, { title: 'No drives yet', description: CONFIG_HINT }) }) })
+    return jsx('div', { className: 'adr', children: jsxs('div', { className: 'adr-center', children: [
+      jsx(EmptyState, { title: 'No drives yet', description: 'Add a location to get started.' }),
+      jsx(LocationManager, { ctx, onChange: reload })] }) })
   }
 
   const keys = drives.map(d => d.key)
@@ -1473,6 +1560,7 @@ function DrivePage({ ctx }) {
         onClick: toggleSplit, children: isSplit ? 'Unsplit' : 'Split' }),
       jsx(Button, { size: 'sm', variant: 'ghost', title: 'Reload the drive list', onClick: () => reload(), children: '↻' })
     ] }),
+    jsxs('details', { children: [jsx('summary', { children: 'Manage locations' }), jsx(LocationManager, { ctx, onChange: reload })] }),
     jsx('div', { className: 'adr-drives', children: drives.map(d => {
       const on = active.includes(d.key)
       return jsxs('div', { className: 'adr-drive', 'data-shown': on, title: `Click to show only ${d.label}; tick to add it to the view`,
@@ -1564,6 +1652,7 @@ function SettingsPage({ ctx }) {
       saved && jsx('p', { role: 'status', children: 'Settings saved.' })
     ] }),
     jsx('h3', { children: 'Drives for this profile' }),
+    jsx(LocationManager, { ctx }),
     error && jsx('p', { children: `The backend did not answer: ${error}` }),
     drives && !drives.length && jsx('p', { children: 'None configured yet.' }),
     drives && drives.length > 0 && jsx('table', { children: jsxs('tbody', { children: [
