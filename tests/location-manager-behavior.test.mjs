@@ -30,8 +30,9 @@ async function mount(confirmation = false) {
   return { render, calls, confirmations, root }
 }
 function nodes(tree) {
+  if (Array.isArray(tree)) return tree.flatMap(nodes)
   if (!tree || typeof tree !== 'object') return []
-  return [tree, ...[].concat(tree.props?.children ?? []).flatMap(nodes)]
+  return [tree, ...nodes(tree.props?.children)]
 }
 function button(tree, label) { return nodes(tree).find(n => n.type === 'button' && n.props.children === label) }
 
