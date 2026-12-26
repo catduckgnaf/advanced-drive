@@ -39,7 +39,8 @@ DEFAULT_TRASH_DAYS = 30
 DEFAULTS: dict[str, Any] = {"roots": [], "max_entries": DEFAULT_MAX_ENTRIES, "shared_settings": False,
                             "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {},
                             "single_click_files": False, "single_click_folders": False,
-                            "browser_layout": "stacked", "viewer_layout": "beside"}
+                            "browser_layout": "stacked", "viewer_layout": "beside",
+                            "viewer_appearance": "theme", "viewer_font_size": 100, "list_font_size": 100}
 MODES = ("read", "write")
 TYPES = ("files", "vault", "hermes-config", "hermes-soul")
 TYPE_ALIASES = {"": "files", "folder": "files", "obsidian": "vault", "config": "hermes-config",
@@ -160,17 +161,20 @@ def settings_payload() -> dict:
 
 def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     """Apply a validated partial update to the active profile in one Hermes config transaction."""
-    allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files", "browser_layout", "viewer_layout"}
+    allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files", "browser_layout", "viewer_layout",
+               "viewer_appearance", "viewer_font_size", "list_font_size"}
     if not isinstance(changes, dict) or not changes or set(changes) - allowed:
         raise DriveError(422, "expected a non-empty settings object with known fields")
     for key in ("shared_settings", "single_click_files", "single_click_folders"):
         if key in changes and type(changes[key]) is not bool:
             raise DriveError(422, f"{key} must be a boolean")
     for key, values in (("browser_layout", ("stacked", "side-by-side")),
-                        ("viewer_layout", ("beside", "below"))):
+                        ("viewer_layout", ("beside", "below")),
+                        ("viewer_appearance", ("theme", "light", "dark", "default"))):
         if key in changes and changes[key] not in values:
             raise DriveError(422, f"{key} must be one of: {', '.join(values)}")
-    for key, low, high in (("max_entries", 50, 20000), ("trash_days", 1, 365)):
+    for key, low, high in (("max_entries", 50, 20000), ("trash_days", 1, 365),
+                           ("viewer_font_size", 50, 300), ("list_font_size", 80, 200)):
         if key in changes and (type(changes[key]) is not int or not low <= changes[key] <= high):
             raise DriveError(422, f"{key} must be an integer from {low} to {high}")
     if "generated_files" in changes and (not isinstance(changes["generated_files"], dict) or

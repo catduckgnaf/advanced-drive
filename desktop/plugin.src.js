@@ -10,13 +10,16 @@
 // edits the profile's YAML and JSON with secrets masked. Opening on this computer, revealing and the clipboard
 // go through ctx.os; inserting a path into a chat goes through host.composer.
 import {
-  atom, Button, EmptyState, GlyphSpinner, host, PALETTE_AREA, relativeTime, ROUTES_AREA, SIDEBAR_NAV_AREA, useValue
+  atom, Button, EmptyState, GlyphSpinner, host, PALETTE_AREA, relativeTime, ROUTES_AREA, SIDEBAR_NAV_AREA, useTheme, useValue
 } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import {
   canResize, clampPaneShare, evenWeights, layoutPatch, layoutPreferences, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
 } from './layout.mjs'
+import {
+  APPEARANCES, FONT_SIZES, LIST_SIZES, paletteStyle, recolor, stepSize, viewerPalette, viewerPatch, viewerPreferences
+} from './appearance.mjs'
 // Document renderers, pinned in package.json and bundled into desktop/plugin.js by scripts/build-preview.mjs.
 import { renderAsync as renderDocx } from 'docx-preview'
 import * as XLSX from 'xlsx'
@@ -42,6 +45,8 @@ const PREVIEWABLE = /\.(docx|xlsx|pdf)$/i
 const TEXTUAL = /\.(md|markdown|txt|text|ya?ml|json|jsonc|csv|tsv|ini|toml|conf|cfg|log|xml|html?|css|m?js|ts|py|sh|env\.example)$/i
 const NOTE = /\.md$/i
 const MAX_PDF_PAGES = 60
+// Canvas pixels for all pages of one PDF, so zooming in cannot exhaust memory.
+const PDF_PIXELS = 256e6
 const MAX_PREVIEW_SHEETS = 32
 const MAX_PREVIEW_ROWS = 1000
 const MAX_PREVIEW_COLUMNS = 200
@@ -49,7 +54,8 @@ const CONFIG_HINT = 'Drives are set per profile in the plugin settings (Settings
   'hermes plugins config advanced-drive), as a list of {label, path} with optional mode (read or write), type ' +
   '(files, vault or hermes-config) and local map.'
 
-// Disk plugins are not scanned by Tailwind: layout lives here, colors come from theme variables only.
+// Disk plugins are not scanned by Tailwind: layout lives here. Colors come from theme variables, which the viewer
+// body overrides with its own palette (appearance.mjs).
 const CSS = `
 .adr{height:100%;display:flex;min-height:0;color:var(--ui-text-primary);font-size:13px}
 .adr-rail{width:232px;flex-shrink:0;border-right:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;min-height:0}
@@ -102,14 +108,15 @@ const CSS = `
 .adr-tog{font-size:12px;padding:2px 6px;border-radius:5px;cursor:pointer;color:var(--ui-text-quaternary);user-select:none}
 .adr-tog:hover{background:var(--ui-bg-secondary)}
 .adr-tog[data-on=true]{color:var(--ui-accent)}
-.adr-body{flex:1;min-height:0;overflow:auto}
-.adr-row{display:grid;grid-template-columns:18px minmax(0,1fr) 84px 110px;align-items:center;gap:8px;padding:4px 14px;cursor:default;user-select:none;white-space:nowrap}
+.adr-body{flex:1;min-height:0;overflow:auto;container-type:inline-size;font-size:calc(13px*var(--adr-list,1))}
+.adr-row{display:grid;grid-template-columns:18px minmax(0,1fr) calc(84px*var(--adr-list,1)) calc(110px*var(--adr-list,1));align-items:center;gap:8px;padding:4px 14px;cursor:default;user-select:none;white-space:nowrap}
 .adr-row:hover{background:var(--ui-bg-secondary)}
 .adr-row[data-sel=true]{background:var(--ui-bg-tertiary,var(--ui-bg-secondary));box-shadow:inset 2px 0 0 var(--ui-accent)}
 .adr-row[data-dim=true]{opacity:.5}
-.adr-row-head{color:var(--ui-text-quaternary);font-size:11px;padding-top:6px;padding-bottom:4px;position:sticky;top:0;background:var(--ui-bg-primary,transparent);z-index:1}
+.adr-row-head{color:var(--ui-text-quaternary);font-size:calc(11px*var(--adr-list,1));padding-top:6px;padding-bottom:4px;position:sticky;top:0;background:var(--ui-bg-primary,transparent);z-index:1}
 .adr-row-head:hover{background:var(--ui-bg-primary,transparent)}
 .adr-ico{color:var(--ui-text-quaternary);text-align:center}
+@container (max-width:30em){.adr-row{grid-template-columns:18px minmax(0,1fr) max-content}.adr-row>:nth-child(4){display:none}}
 .adr-ico[data-dir=true]{color:var(--ui-accent)}
 .adr-select-icon{font:inherit;border:0;padding:0;background:transparent;cursor:pointer;border-radius:3px}
 .adr-select-icon:focus-visible{outline:2px solid var(--ui-accent)}
@@ -117,7 +124,8 @@ const CSS = `
 .adr-settings label.adr-check-setting{flex-direction:row;align-items:center;gap:8px}
 .adr-settings textarea{min-height:100px;font-family:ui-monospace,Consolas,monospace;resize:vertical}
 .adr-name{overflow:hidden;text-overflow:ellipsis}
-.adr-num{text-align:right;color:var(--ui-text-tertiary);font-size:11.5px;font-variant-numeric:tabular-nums}
+.adr-num{text-align:right;color:var(--ui-text-tertiary);font-size:calc(11.5px*var(--adr-list,1));font-variant-numeric:tabular-nums}
+.adr-btn{font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;cursor:pointer;color:var(--ui-text-primary);background:var(--ui-bg-secondary);border:1px solid var(--ui-stroke-secondary)}
 .adr-note{padding:10px 14px;color:var(--ui-text-tertiary);font-size:12px}
 .adr-sel{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 14px;border-top:1px solid var(--ui-stroke-secondary);flex-shrink:0}
 .adr-sel-path{flex:1;min-width:120px;font-size:11.5px;color:var(--ui-text-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Consolas,monospace}
@@ -135,15 +143,21 @@ const CSS = `
 .adr-viewer-slot{min-width:0;min-height:0;overflow:hidden}
 .adr-work[data-viewer=beside]>.adr-viewer-slot{min-width:320px}
 .adr-viewer-slot>.adr-prev{border-left:0}
-.adr-prev-head{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
-.adr-prev-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.adr-prev-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
+.adr-size{flex-shrink:0;white-space:nowrap;font-size:11.5px;color:var(--ui-text-tertiary);font-variant-numeric:tabular-nums}
+.adr-look{font:inherit;font-size:11.5px;max-width:140px;color:var(--ui-text-primary);background:var(--ui-bg-secondary);border:1px solid var(--ui-stroke-secondary);border-radius:4px}
+.adr-zoom{display:flex;align-items:center;flex-shrink:0}
+.adr-prev-head strong{flex:1;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .adr-prev-body{flex:1;min-height:0;overflow:auto}
 .adr-prev-body iframe{width:100%;height:100%;border:0;display:block}
 .adr-doc{padding:16px;background:var(--ui-bg-secondary)}
+.adr-doc section.docx{background-color:var(--adr-page,#fff);color:var(--adr-ink,#000);box-shadow:0 0 0 1px var(--ui-stroke-secondary);margin-bottom:16px;padding:24px;min-width:0;overflow-x:auto}
+.adr-doc[data-dark=true] img{background:#fff}
+.adr-doc[data-recolored=true] *::before{color:inherit!important}
 .adr-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-tab{font:inherit;font-size:12px;padding:2px 8px;border-radius:5px;border:1px solid transparent;background:transparent;color:var(--ui-text-secondary);cursor:pointer}
 .adr-tab[aria-selected=true]{border-color:var(--ui-stroke-secondary);color:var(--ui-text-primary);background:var(--ui-bg-secondary)}
-.adr-grid{border-collapse:collapse;font-size:12px}
+.adr-grid{border-collapse:collapse;font-size:calc(12px*var(--adr-zoom,1))}
 .adr-grid td{border:1px solid var(--ui-stroke-secondary);padding:3px 6px;white-space:pre-wrap;vertical-align:top}
 .adr-center{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
 .adr-settings{display:flex;flex-direction:column;gap:10px;max-width:620px;padding:4px 0}
@@ -173,26 +187,28 @@ const CSS = `
 .adr-diff .h{color:var(--ui-text-tertiary)}
 .adr-banner{padding:6px 14px;font-size:12px;line-height:17px;color:var(--ui-text-secondary);background:var(--ui-bg-secondary);border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-banner[data-kind=error]{color:var(--ui-destructive,#d9534f)}
-.adr-editor{flex:1;min-height:0;width:100%;resize:none;border:0;outline:none;padding:12px 14px;font:12.5px/1.55 ui-monospace,Consolas,monospace;background:transparent;color:inherit;tab-size:2;white-space:pre;overflow:auto}
-.adr-text{margin:0;padding:12px 14px;font:12.5px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.adr-editor{flex:1;min-height:0;width:100%;resize:none;border:0;outline:none;padding:12px 14px;font:calc(12.5px*var(--adr-zoom,1))/1.55 ui-monospace,Consolas,monospace;background:transparent;color:inherit;tab-size:2;white-space:pre;overflow:auto}
+.adr-text{margin:0;padding:12px 14px;font:calc(12.5px*var(--adr-zoom,1))/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .adr-edit-body{flex:1;min-height:0;display:flex;flex-direction:column}
-.adr-pdf{display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px;background:var(--ui-bg-secondary)}
-.adr-pdf canvas{max-width:100%;height:auto;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.adr-pdf{display:flex;flex-direction:column;align-items:safe center;gap:12px;padding:12px;background:var(--ui-bg-secondary)}
+.adr-pdf canvas{max-width:100%;height:auto;flex-shrink:0;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.adr-pdf[data-zoomed=true] canvas{max-width:none}
+.adr-pdf[data-invert=true] canvas{filter:invert(1) hue-rotate(180deg)}
 .adr-trash{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-trash small{display:block;font-size:11px;color:var(--ui-text-tertiary)}
 .adr-hit{padding:6px 14px;cursor:pointer}
 .adr-hit:hover{background:var(--ui-bg-secondary)}
-.adr-hit b{font-size:12.5px;display:block}
-.adr-hit span{font-size:11.5px;color:var(--ui-text-tertiary);display:block;overflow-wrap:anywhere}
+.adr-hit b{font-size:calc(12.5px*var(--adr-list,1));display:block}
+.adr-hit span{font-size:calc(11.5px*var(--adr-list,1));color:var(--ui-text-tertiary);display:block;overflow-wrap:anywhere}
 .adn{padding:16px 20px 40px}
 .adn-crumbs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--ui-text-tertiary);margin-bottom:6px}
 .adn-fill{flex:1}
-.adn-h1{font-size:22px;font-weight:700;line-height:1.2;margin:0 0 12px}
-.adn-props{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:4px 16px;font-size:12.5px;padding:10px 12px;border-radius:8px;background:var(--ui-bg-secondary);margin:0 0 16px}
+.adn-h1{font-size:calc(22px*var(--adr-zoom,1));font-weight:700;line-height:1.2;margin:0 0 12px}
+.adn-props{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:4px 16px;font-size:calc(12.5px*var(--adr-zoom,1));padding:10px 12px;border-radius:8px;background:var(--ui-bg-secondary);margin:0 0 16px}
 .adn-props dt{color:var(--ui-text-tertiary)}
 .adn-props dd{margin:0;overflow-wrap:anywhere;display:flex;gap:4px;flex-wrap:wrap}
 .adn-pill{font-size:11px;padding:0 6px;border-radius:4px;background:var(--ui-bg-tertiary,var(--ui-stroke-secondary))}
-.adn-md{font-size:14px;line-height:1.65}
+.adn-md{font-size:calc(14px*var(--adr-zoom,1));line-height:1.65}
 .adn-md h1,.adn-md h2,.adn-md h3,.adn-md h4,.adn-md h5,.adn-md h6{line-height:1.3;margin:1.3em 0 .5em;font-weight:650}
 .adn-md h1{font-size:1.55em}.adn-md h2{font-size:1.3em}.adn-md h3{font-size:1.12em}.adn-md h4,.adn-md h5,.adn-md h6{font-size:1em}
 .adn-md p{margin:.6em 0}
@@ -204,11 +220,11 @@ const CSS = `
 .adn-md li[data-task=true] .adn-check{background:var(--ui-accent);border-color:var(--ui-accent)}
 .adn-md li[data-task=true]>p{color:var(--ui-text-tertiary);text-decoration:line-through}
 .adn-md code{font-family:ui-monospace,Consolas,monospace;font-size:.88em;padding:1px 5px;border-radius:4px;background:var(--ui-bg-secondary)}
-.adn-md pre{background:var(--ui-bg-secondary);border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:12.5px;line-height:1.55;margin:.8em 0}
+.adn-md pre{background:var(--ui-bg-secondary);border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:.9em;line-height:1.55;margin:.8em 0}
 .adn-md pre code{padding:0;background:none;font-size:inherit}
 .adn-md blockquote{margin:.8em 0;padding:2px 14px;border-left:3px solid var(--ui-stroke-primary,var(--ui-stroke-secondary));color:var(--ui-text-secondary)}
 .adn-md hr{border:0;border-top:1px solid var(--ui-stroke-secondary);margin:1.6em 0}
-.adn-md table{border-collapse:collapse;margin:.8em 0;font-size:13px;display:block;overflow-x:auto}
+.adn-md table{border-collapse:collapse;margin:.8em 0;font-size:.93em;display:block;overflow-x:auto}
 .adn-md th,.adn-md td{border:1px solid var(--ui-stroke-secondary);padding:5px 10px}
 .adn-md th{background:var(--ui-bg-secondary);font-weight:600}
 .adn-md mark{background:color-mix(in srgb,var(--ui-accent) 28%,transparent);color:inherit;border-radius:3px;padding:0 2px}
@@ -226,7 +242,7 @@ const CSS = `
 .adn-embed{margin:.6em 0;padding:8px 12px;border:1px dashed var(--ui-stroke-secondary);border-radius:8px;font-size:13px;display:flex;gap:8px;align-items:center}
 .adn-back{margin-top:32px;padding-top:12px;border-top:1px solid var(--ui-stroke-secondary)}
 .adn-back h3{font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ui-text-tertiary);margin:0 0 8px}
-.adn-back ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:13px}
+.adn-back ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:calc(13px*var(--adr-zoom,1))}
 .adn-foot{font-size:11px;color:var(--ui-text-quaternary)}
 `
 
@@ -515,16 +531,49 @@ const CANCEL = { label: 'Cancel', variant: 'ghost' }
 
 // --------------------------------------------------------------------------- the viewer beside the browsers
 
-/** The viewer's frame: the file's name, Back when the viewer has followed a link, the caller's tools, Close. */
-function Pane({ item, nav, onClose, title, tools = [], children }) {
+/** A file size only when it is known. */
+const sizeLabel = n => (Number.isFinite(n) && n >= 0 ? fmtSize(n) : '')
+
+/** The viewer's colors, from the chosen appearance and, only to match it, the painted Hermes theme. */
+function usePalette(appearance) {
+  const { theme, resolvedMode } = useTheme()
+  return viewerPalette(appearance, theme, resolvedMode)
+}
+
+/** The header's appearance switch and size buttons. PDFs zoom and can be inverted; everything else scales text. */
+function ViewTools({ view, pdf }) {
+  const zoom = pdf ? view.pdfZoom : view.zoom
+  const set = pdf ? view.setPdfZoom : view.setZoom
+  const what = pdf ? 'zoom' : 'text size'
+  const step = (by, label, text) => jsx('button', { type: 'button', className: 'adr-tool', title: label, 'aria-label': label,
+    onClick: () => set(stepSize(zoom, by)), children: text })
+  return jsxs('span', { className: 'adr-zoom', children: [
+    jsx('select', { className: 'adr-look', value: view.appearance, 'aria-label': 'Viewer appearance', title: 'Viewer appearance',
+      onChange: ev => view.setAppearance(ev.target.value),
+      children: APPEARANCES.map(([value, label]) => jsx('option', { value, children: label }, value)) }),
+    step(-1, pdf ? 'Zoom out' : 'Smaller text', pdf ? '−' : 'A−'),
+    jsx('button', { type: 'button', className: 'adr-tool', title: `Reset ${what}`, 'aria-label': `Reset ${what}`,
+      onClick: () => set(null), children: `${zoom}%` }),
+    step(1, pdf ? 'Zoom in' : 'Larger text', pdf ? '+' : 'A+')
+  ] })
+}
+
+/** The viewer's frame: the file's name and size, Back when the viewer has followed a link, the caller's tools,
+ *  appearance and size, Close. `view` is left out for the trash, which is a list rather than a document. */
+function Pane({ item, nav, onClose, title, size, view, pdf, tools = [], children }) {
+  const palette = usePalette(view?.appearance)
+  const known = sizeLabel(size ?? item.size)
   return jsxs('aside', { className: 'adr-prev', 'aria-label': `Preview ${item.name}`, children: [
     jsxs('div', { className: 'adr-prev-head', children: [
       nav?.back && jsx(Button, { size: 'sm', variant: 'ghost', onClick: nav.back, children: '← Back' }),
       jsx('strong', { title: item.abs, children: title || item.name }),
+      known && jsx('span', { className: 'adr-size', title: 'File size', children: known }),
       ...tools.filter(Boolean),
+      view && jsx(ViewTools, { view, pdf }),
       jsx(Button, { size: 'sm', variant: 'ghost', onClick: onClose, children: 'Close' })
     ] }),
-    jsx('div', { className: 'adr-prev-body', children })
+    jsx('div', { className: 'adr-prev-body', 'data-look': view?.appearance,
+      style: view ? { ...paletteStyle(palette), '--adr-zoom': view.zoom / 100 } : undefined, children })
   ] })
 }
 
@@ -538,14 +587,14 @@ function viewerKind(item, drive) {
 
 /** What opens beside the browsers: a document, a PDF, a rendered note, a text file (view or edit) or a trash.
  *  Following a wikilink or opening the editor stacks a view; Back returns to the one before. */
-function Viewer({ ctx, item: first, drive, onClose }) {
+function Viewer({ ctx, item: first, drive, onClose, view }) {
   const [stack, setStack] = useState([first])
   const item = stack[stack.length - 1]
   const nav = {
     open: next => setStack(s => [...s, next]),
     back: stack.length > 1 ? () => setStack(s => s.slice(0, -1)) : null
   }
-  const props = { ctx, item, drive, nav, onClose }
+  const props = { ctx, item, drive, nav, onClose, view }
   const key = `${stack.length}:${item.rel}:${item.edit ? 'e' : ''}`
   switch (viewerKind(item, drive)) {
     case 'trash': return jsx(TrashView, props, key)
@@ -559,14 +608,18 @@ function Viewer({ ctx, item: first, drive, onClose }) {
 /** PDFs drawn page by page with the bundled pdf.js, on this thread (its worker module is bundled too, so there is
  *  no worker file and no CDN). A file pdf.js cannot draw falls back to the original: opened on this computer when
  *  the drive maps it there, otherwise its path is offered for copying. */
-function PdfPreview({ ctx, item, drive, nav, onClose }) {
+function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
   const pages = useRef(null)
   const [state, setState] = useState({ loading: true })
   const act = useMemo(() => actions(ctx), [ctx])
+  const [open, setOpen] = useState(null)
+  const [invert, setInvert] = useState(false)
+  const zoom = view?.pdfZoom ?? 100
   useEffect(() => {
     let cancelled = false
     let session = null
     setState({ loading: true })
+    setOpen(null)
     ;(async () => {
       const raw = unwrap(await ctx.rest(`/preview?${query({ root: item.root, path: item.rel })}`))
       if (cancelled) return
@@ -575,17 +628,31 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
       const bytes = new Uint8Array(binary.length)
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdfWorker
+      // pdf.js takes the bytes over, so the size is read first.
+      const size = bytes.length
       session = pdfSession(getPdf, { data: bytes, useSystemFonts: true })
       const doc = await session.document
-      const box = pages.current
-      if (cancelled || !box) return
+      if (!cancelled) setOpen({ session, doc, size })
+    })().catch(e => { if (!cancelled) setState({ loading: false, error: String(e?.message || e) }) })
+    return () => { cancelled = true; session?.close() }
+  }, [ctx, item.root, item.rel])
+  useEffect(() => {
+    const box = pages.current
+    if (!open || !box) return undefined
+    const { session, doc, size } = open
+    let cancelled = false
+    ;(async () => {
       box.replaceChildren()
       const shown = Math.min(doc.numPages, MAX_PDF_PAGES)
-      const width = Math.max(240, box.clientWidth - 24)
-      const ratio = window.devicePixelRatio || 1
+      const width = Math.max(240, box.clientWidth - 24) * zoom / 100
+      const budget = Math.min(16e6, PDF_PIXELS / shown)
       for (let n = 1; n <= shown && !cancelled; n++) {
         const page = await doc.getPage(n)
-        const viewport = page.getViewport({ scale: (width / page.getViewport({ scale: 1 }).width) * ratio })
+        if (cancelled) return
+        const base = page.getViewport({ scale: 1 })
+        const fit = width / base.width
+        const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(budget / (width * base.height * fit)))
+        const viewport = page.getViewport({ scale: fit * ratio })
         const canvas = document.createElement('canvas')
         canvas.width = Math.floor(viewport.width)
         canvas.height = Math.floor(viewport.height)
@@ -594,30 +661,32 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
         box.append(canvas)
         await session.draw(page, { canvasContext: canvas.getContext('2d'), canvas, viewport })
       }
-      if (!cancelled) setState({ loading: false, pages: doc.numPages, shown })
+      if (!cancelled) setState({ loading: false, pages: doc.numPages, shown, size })
     })().catch(e => { if (!cancelled) setState({ loading: false, error: String(e?.message || e) }) })
-    return () => { cancelled = true; session?.close() }
-  }, [ctx, item.root, item.rel])
+    return () => { cancelled = true; session.cancel() }
+  }, [open, zoom])
   const lp = toLocal(drive?.local, item.rel)
   const fallback = state.loading ? null : pdfFallback(state.error, state.pages || 0, lp)
-  return jsx(Pane, { item, nav, onClose, children: [
+  const tools = [jsx('button', { type: 'button', className: 'adr-tool', 'aria-pressed': invert,
+    title: 'Show the pages with inverted colors', onClick: () => setInvert(v => !v), children: invert ? 'Normal colors' : 'Invert' }, 'i')]
+  return jsx(Pane, { item, nav, onClose, view, pdf: true, size: state.size, tools, children: [
     state.loading && jsx('div', { className: 'adr-note', children: 'Loading preview…' }, 'l'),
     fallback && jsxs('div', { role: 'alert', className: 'adr-note', children: [
       jsx('p', { children: fallback.message }),
       fallback.action === 'open'
-        ? jsx(Button, { size: 'sm', variant: 'outline', onClick: () => act.open(fallback.target), children: 'Open on this computer' })
-        : jsx(Button, { size: 'sm', variant: 'outline', onClick: () => act.copy(item.abs), children: 'Copy path' })
+        ? jsx('button', { type: 'button', className: 'adr-btn', onClick: () => act.open(fallback.target), children: 'Open on this computer' })
+        : jsx('button', { type: 'button', className: 'adr-btn', onClick: () => act.copy(item.abs), children: 'Copy path' })
     ] }, 'f'),
     state.shown < state.pages && jsx('div', { role: 'status', className: 'adr-note',
       children: `Showing the first ${state.shown} of ${state.pages} pages.` }, 'c'),
-    jsx('div', { ref: pages, className: 'adr-pdf', hidden: Boolean(fallback) }, 'p')
+    jsx('div', { ref: pages, className: 'adr-pdf', 'data-zoomed': zoom > 100, 'data-invert': invert, hidden: Boolean(fallback) }, 'p')
   ] })
 }
 
 /** A text file: shown as it is, and on a write drive edited in place. Save asks the backend first: a file that
  *  changed since it was opened shows the diff instead of saving; on the Hermes config drive every save shows its
  *  diff first and text that does not parse is refused. */
-function TextView({ ctx, item, drive, nav, onClose }) {
+function TextView({ ctx, item, drive, nav, onClose, view }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [draft, setDraft] = useState(null)
@@ -648,7 +717,7 @@ function TextView({ ctx, item, drive, nav, onClose }) {
   const write = async () => {
     try {
       const res = await post(ctx, '/save', { root: item.root, path: item.rel, content: draft, base: data.sha256 })
-      setData(d => ({ ...d, text: draft, sha256: res.sha256 }))
+      setData(d => ({ ...d, text: draft, sha256: res.sha256, size: res.size }))
       setBanner(null)
       host.notify({ kind: 'info', message: `Saved ${item.name}` })
       changed()
@@ -717,7 +786,7 @@ function TextView({ ctx, item, drive, nav, onClose }) {
         : jsx('pre', { className: 'adr-text', children: data.text || ' ' })
     ] })
   }
-  return jsx(Pane, { item, nav, onClose: () => discard(onClose), tools, children: body })
+  return jsx(Pane, { item, nav, view, size: data?.size, onClose: () => discard(onClose), tools, children: body })
 }
 
 // ------------------------------------------------------------------ Obsidian notes (ported from Advanced Vault)
@@ -823,7 +892,7 @@ function Properties({ meta }) {
 
 /** A vault note rendered the way Advanced Vault renders it: properties, Markdown, wikilinks that open in place,
  *  embedded images, backlinks, Open in Obsidian. Edit opens the same file in the text editor on a write drive. */
-function NoteView({ ctx, item, drive, nav, onClose }) {
+function NoteView({ ctx, item, drive, nav, onClose, view }) {
   const [state, setState] = useState(null)
   const top = useRef(null)
   const go = useMemo(() => ({
@@ -874,7 +943,7 @@ function NoteView({ ctx, item, drive, nav, onClose }) {
       ] })
     ] })
   }
-  return jsx(Pane, { item, nav, onClose, title: n?.title, tools, children: body })
+  return jsx(Pane, { item, nav, onClose, view, size: n?.size, title: n?.title, tools, children: body })
 }
 
 /** A drive's trash: what was deleted, from where, and when it is removed for good; Restore puts it back. */
@@ -936,15 +1005,20 @@ function TrashView({ ctx, item, drive, nav, onClose }) {
 
 /** A read-only preview of a .docx or .xlsx file beside the browsers. The backend sends the original bytes
  *  (at most 20 MiB, only from inside the drive); they are rendered here and never written anywhere. */
-function DocumentPreview({ ctx, item, nav, onClose }) {
+function DocumentPreview({ ctx, item, nav, onClose, view }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const docHost = useRef(null)
+  const [drawn, setDrawn] = useState(0)
+  const [size, setSize] = useState(undefined)
+  const palette = usePalette(view?.appearance)
+  const zoom = view?.zoom ?? 100
   const lower = item.name.toLowerCase()
   useEffect(() => {
     let cancelled = false
     setData(null)
     setError('')
+    setSize(undefined)
     const q = `?root=${encodeURIComponent(item.root)}&path=${encodeURIComponent(item.rel)}`
     ctx.rest(`/preview${q}`).then(res => {
       const raw = unwrap(res)
@@ -955,6 +1029,7 @@ function DocumentPreview({ ctx, item, nav, onClose }) {
       return bytes.buffer
     }).then(bytes => {
       if (cancelled) return
+      setSize(bytes.byteLength)
       if (lower.endsWith('.docx')) {
         setData({ docx: bytes })
       } else {
@@ -994,15 +1069,22 @@ function DocumentPreview({ ctx, item, nav, onClose }) {
           void ctx.os.openExternal(url).then(ok => { if (!ok) host.notify({ kind: 'info', message: url }) })
         })
         target.replaceChildren(...staging.childNodes)
+        target.adrOriginals = []
+        setDrawn(n => n + 1)
       })
       .catch(e => { if (!cancelled) setError(String(e?.message || e)) })
     return () => { cancelled = true }
-  }, [data, ctx])
+  }, [data?.docx, ctx])
+  // Light shows the document as written on a white page; every other look keeps its text readable on its own page.
+  const colors = view && view.appearance !== 'light' ? palette : null
+  useEffect(() => {
+    if (docHost.current && drawn) recolor(docHost.current, colors, el => window.getComputedStyle(el))
+  }, [drawn, JSON.stringify(colors)])
   const sheet = data?.sheets?.[data.active]
   let body
   if (error) body = jsx('div', { role: 'alert', className: 'adr-note', children: `Could not preview this file: ${error}` })
   else if (!data) body = jsx('div', { className: 'adr-note', children: 'Loading preview…' })
-  else if (data.docx) body = jsx('div', { ref: docHost, className: 'adr-doc' })
+  else if (data.docx) body = jsx('div', { ref: docHost, className: 'adr-doc', 'data-dark': palette.dark, 'data-recolored': Boolean(colors), style: { zoom: zoom / 100 } })
   else if (sheet) {
     body = jsxs('div', { children: [
       data.sheets.length > 1 && jsx('div', { role: 'tablist', className: 'adr-tabs', children: data.sheets.map((s, i) =>
@@ -1014,7 +1096,7 @@ function DocumentPreview({ ctx, item, nav, onClose }) {
         children: row.map((v, ci) => jsx('td', { title: v.formula ? `=${v.formula}` : '', children: String(v.value) }, ci)) }, ri)) }) })
     ] })
   }
-  return jsx(Pane, { item, nav, onClose, children: body })
+  return jsx(Pane, { item, nav, onClose, view, size, children: body })
 }
 
 /** A copy's default name: "Report copy.pdf" next to "Report.pdf". */
@@ -1146,10 +1228,10 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
 
   const crumbs = path ? path.split('/') : []
   const base = (state.path === path && state.data?.abs) || drive.root
-  const itemFor = e => ({ rel: path ? `${path}/${e.name}` : e.name, abs: `${base.replace(/\/$/, '')}/${e.name}`, dir: e.dir })
+  const itemFor = e => ({ rel: path ? `${path}/${e.name}` : e.name, abs: `${base.replace(/\/$/, '')}/${e.name}`, dir: e.dir, size: e.size })
   const ops = useMemo(() => fileOps(ctx, drive, { onPreview, path, setSel }), [ctx, drive, onPreview, path])
 
-  const preview = it => onPreview({ root: drive.key, rel: it.rel, abs: it.abs, name: it.rel.split('/').pop() })
+  const preview = it => onPreview({ root: drive.key, rel: it.rel, abs: it.abs, name: it.rel.split('/').pop(), size: it.size })
   const viewable = rel => PREVIEWABLE.test(rel) || TEXTUAL.test(rel)
   const activate = it => {
     if (it.dir) return go(it.rel)
@@ -1159,11 +1241,11 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     else void act.insert(it.abs)
   }
 
-  const menuItems = ({ rel, abs, dir, here }) => {
+  const menuItems = ({ rel, abs, dir, size, here }) => {
     const lp = toLocal(drive.local, rel)
     const items = []
     if (dir && !here) items.push({ label: 'Open', run: () => go(rel) })
-    if (!dir && viewable(rel)) items.push({ label: isVault && NOTE.test(rel) ? 'Open note' : 'Preview', run: () => preview({ rel, abs, dir }) })
+    if (!dir && viewable(rel)) items.push({ label: isVault && NOTE.test(rel) ? 'Open note' : 'Preview', run: () => preview({ rel, abs, dir, size }) })
     if (!dir && TEXTUAL.test(rel) && drive.writable) items.push({ label: 'Edit', run: () => ops.edit({ rel, abs }) })
     items.push(
       { label: 'Open on this computer', disabled: !lp, why: NO_LOCAL, hint: lp, run: () => act.open(lp) },
@@ -1323,8 +1405,12 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   }
 
   const selLocal = sel && toLocal(drive.local, sel.rel)
+  // The listing's size wins over the one remembered at selection time, so a reload keeps it current.
+  const listed = sel && !sel.dir && state.data?.entries?.find(e => (path ? `${path}/${e.name}` : e.name) === sel.rel)
+  const selSize = sel && !sel.dir ? sizeLabel((listed || sel).size) : ''
   const selBar = sel && jsxs('div', { className: 'adr-sel', children: [
     jsx('span', { className: 'adr-sel-path', title: sel.abs, children: sel.abs }),
+    selSize && jsx('span', { className: 'adr-size', title: 'File size', children: selSize }),
     sel.dir && jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => go(sel.rel), children: 'Open' }),
     !sel.dir && viewable(sel.rel) && jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => preview(sel), children: 'Preview' }),
     !sel.dir && TEXTUAL.test(sel.rel) && drive.writable && jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => ops.edit(sel), children: 'Edit' }),
@@ -1548,7 +1634,7 @@ function LocationManager({ ctx, onChange }) {
 }
 
 function useLayoutPreferences(ctx) {
-  const [layout, setLayout] = useState(() => layoutPreferences())
+  const [layout, setLayout] = useState(() => ({ ...layoutPreferences(), ...viewerPreferences() }))
   const [error, setError] = useState('')
   const version = useRef(0)
   const queue = useRef(Promise.resolve())
@@ -1560,7 +1646,7 @@ function useLayoutPreferences(ctx) {
       if (pending.current) return
       const at = ++version.current
       void ctx.rest('/settings').then(okOrThrow).then(data => {
-        if (active && at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
+        if (active && at === version.current && data?.settings) setLayout({ ...layoutPreferences(data.settings), ...viewerPreferences(data.settings) })
       }).catch(e => { if (active) setError(String(e?.message || e)) })
     }
     load()
@@ -1568,10 +1654,10 @@ function useLayoutPreferences(ctx) {
     return () => { active = false; dispose() }
   }, [ctx])
   const update = (key, value) => {
-    const patch = layoutPatch(key, value)
+    const patch = ['appearance', 'font', 'list'].includes(key) ? viewerPatch(key, value) : layoutPatch(key, value)
     ++version.current
     pending.current++
-    setLayout(current => ({ ...current, [key]: value }))
+    setLayout(current => ({ ...current, [key]: key === 'font' || key === 'list' ? Number(value) : value }))
     setError('')
     queue.current = queue.current.catch(() => {}).then(() => post(ctx, '/settings', { settings: patch }))
       .catch(e => {
@@ -1584,7 +1670,7 @@ function useLayoutPreferences(ctx) {
         try {
           const data = okOrThrow(await ctx.rest('/settings'))
           if (!pending.current && at === version.current && data?.settings) {
-            setLayout(layoutPreferences(data.settings))
+            setLayout({ ...layoutPreferences(data.settings), ...viewerPreferences(data.settings) })
             needsReconcile.current = false
           }
         } catch { /* Keep the current controls and report the save error. */ }
@@ -1601,6 +1687,30 @@ function LayoutControls({ layout, update }) {
     select('browsers', 'Browsers', [['stacked', 'Stacked'], ['side-by-side', 'Side by side']]),
     select('viewer', 'Viewer', [['beside', 'Beside'], ['below', 'Below']])
   ] })
+}
+
+function ViewerControls({ layout, update }) {
+  const select = (key, label, options) => jsxs('label', { children: [label,
+    jsx('select', { value: layout[key], onChange: ev => update(key, ev.target.value),
+      children: options.map(([value, text]) => jsx('option', { value, children: text }, value)) })] }, key)
+  const percent = sizes => sizes.map(n => [n, `${n}%`])
+  return jsxs('div', { className: 'adr-layout-controls', children: [
+    select('appearance', 'Viewer appearance', APPEARANCES),
+    select('font', 'Default text size', percent(FONT_SIZES)),
+    select('list', 'File list size', percent(LIST_SIZES))
+  ] })
+}
+
+/** A size changed from the viewer header, remembered on this desktop until the default it was picked against
+ *  changes. */
+function useRememberedSize(ctx, key, base) {
+  const [stored, setStored] = useState(() => ctx.storage.get(key, null))
+  const size = stored && stored.base === base && FONT_SIZES.includes(stored.size) ? stored.size : base
+  return [size, next => {
+    const value = next === null ? null : { size: next, base }
+    setStored(value)
+    ctx.storage.set(key, value)
+  }]
 }
 
 function DrivePage({ ctx }) {
@@ -1624,6 +1734,10 @@ function DrivePage({ ctx }) {
   const [collapsed, setCollapsedRaw] = useState(() => ctx.storage.get('collapsed', []))
   const [right, setRightRaw] = useState(() => ctx.storage.get('right', []))
   const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx)
+  const [zoom, setZoom] = useRememberedSize(ctx, 'viewer-zoom', layout.font)
+  const [pdfZoom, setPdfZoom] = useRememberedSize(ctx, 'pdf-zoom', 100)
+  const view = { appearance: layout.appearance, setAppearance: value => updateLayout('appearance', value),
+    zoom, setZoom, pdfZoom, setPdfZoom }
   const [viewerShare, setViewerShare] = useState(() => clampPaneShare(ctx.storage.get('viewer-share', 0.46)))
   const workBox = useRef(null)
   const resizeViewer = (position, final) => {
@@ -1708,7 +1822,7 @@ function DrivePage({ ctx }) {
   ] })
 
   const showViewer = preview && visible.some(d => d.key === preview.root)
-  return jsxs('div', { className: 'adr', children: [rail,
+  return jsxs('div', { className: 'adr', style: { '--adr-list': layout.list / 100 }, children: [rail,
     jsxs('div', { className: 'adr-main', children: [
       jsx(LayoutControls, { layout, update: updateLayout }),
       layoutError && jsx('p', { role: 'alert', className: 'adr-err', children: layoutError }),
@@ -1718,7 +1832,7 @@ function DrivePage({ ctx }) {
             onFold: key => setCollapsed(toggleKey(collapsed, key)), onSide: moveSide }) }),
         showViewer && jsx(Divider, { vertical: layout.viewer !== 'below', onDrag: resizeViewer, onReset: resetViewer }),
         showViewer && jsx('div', { className: 'adr-viewer-slot', style: { flex: `${viewerShare} 1 0` },
-          children: jsx(Viewer, { ctx, item: preview, drive: drives.find(d => d.key === preview.root), onClose: () => setPreview(null) },
+          children: jsx(Viewer, { ctx, view, item: preview, drive: drives.find(d => d.key === preview.root), onClose: () => setPreview(null) },
             `${preview.root}:${preview.rel}:${preview.n}`) })
       ] })
     ] }),
@@ -1769,6 +1883,9 @@ function SettingsPage({ ctx }) {
     jsx(LayoutControls, { layout, update: updateLayout }),
     layoutError && jsx('p', { role: 'alert', className: 'adr-err', children: layoutError }),
     jsx('p', { children: 'Layout choices are saved immediately in settings. Drag dividers to resize; double-click to reset.' }),
+    jsx('h3', { children: 'Viewer' }),
+    jsx(ViewerControls, { layout, update: updateLayout }),
+    jsx('p', { children: 'Saved immediately. PDFs keep their page colors; their zoom is set in the viewer header.' }),
     settingsError && jsx('p', { role: 'alert', className: 'adr-err', children: `Settings: ${settingsError}` }),
     !draft && !settingsError && jsx('p', { children: 'Loading settings…' }),
     draft && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [

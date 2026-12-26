@@ -45,11 +45,20 @@ async function until(check, what) {
 /** Mount the component with a tiny hook host. `open` renders a file (running the previous cleanup first, as React
  *  does when the file changes); `close` runs the cleanup. */
 function mount({ rest, pages = 3 } = {}) {
-  let slots = [], cursor = 0, effects = [], cleanups = [], deps = []
+  let slots = [], cursor = 0, effects = [], cleanups = [], deps = [], queued = false, shown = null, zoom = 100
   const useState = initial => {
     const i = cursor++
     if (!(i in slots)) slots[i] = initial
-    return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value }]
+    return [slots[i], value => {
+      const next = typeof value === 'function' ? value(slots[i]) : value
+      if (next === slots[i]) return
+      slots[i] = next
+      // Render again soon, as React does, so an effect that depends on this state runs.
+      if (shown !== null && !queued) {
+        queued = true
+        queueMicrotask(() => { queued = false; if (shown !== null) render() })
+      }
+    }]
   }
   const useRef = initial => useState({ current: initial })[0]
   const useMemo = fn => useState(fn())[0]
@@ -71,15 +80,16 @@ function mount({ rest, pages = 3 } = {}) {
   const ctx = { rest: rest || (async path => { calls.push(path); return { content: makePdf(pages) } }) }
   const jsx = (type, props) => ({ type, props })
   const create = new Function('useState', 'useRef', 'useMemo', 'useEffect', 'jsx', 'jsxs', 'Pane', 'Button', 'actions', 'toLocal',
-    'pdfFallback', 'unwrap', 'query', 'getPdf', 'pdfWorker', 'pdfSession', 'document', 'window', 'MAX_PDF_PAGES',
+    'pdfFallback', 'unwrap', 'query', 'getPdf', 'pdfWorker', 'pdfSession', 'document', 'window', 'MAX_PDF_PAGES', 'PDF_PIXELS',
     `${component}\nreturn PdfPreview`)
   const PdfPreview = create(useState, useRef, useMemo, useEffect, jsx, jsx, 'pane', 'button', () => ({}), () => null,
     () => null, unwrap, p => new URLSearchParams(p).toString(), getDocument, pdfWorker, pdfSession, document,
-    { devicePixelRatio: 1 }, 60)
+    { devicePixelRatio: 1 }, 60, 128e6)
   const state = () => slots.find(s => s && typeof s === 'object' && 'loading' in s)
-  const open = rel => {
+  const render = () => {
     cursor = 0; effects = []
-    PdfPreview({ ctx, item: { root: 'd', rel, name: rel }, drive: {}, nav: {}, onClose() {} })
+    PdfPreview({ ctx, item: { root: 'd', rel: shown, name: shown }, drive: {}, nav: {}, onClose() {},
+      view: { pdfZoom: zoom } })
     // The pages box is the component's first ref.
     slots.find(s => s && typeof s === 'object' && 'current' in s && (s.current === null || s.current === box)).current = box
     effects.forEach((e, i) => {
@@ -89,8 +99,10 @@ function mount({ rest, pages = 3 } = {}) {
       deps[i] = e.next
     })
   }
-  const close = () => { cleanups.forEach(c => c?.()); cleanups = []; deps = [] }
-  return { open, close, state, box, canvases, calls }
+  const open = rel => { shown = rel; render() }
+  const setZoom = value => { zoom = value; render() }
+  const close = () => { shown = null; cleanups.forEach(c => c?.()); cleanups = []; deps = [] }
+  return { open, close, setZoom, state, box, canvases, calls }
 }
 
 /** pdf.js rejects late and off the call stack; anything unhandled fails the test. */
@@ -124,6 +136,21 @@ test('switching files tears the first one down and draws the second', () => sett
   await until(() => view.state().loading === false && view.calls.length === 2, 'the second file')
   assert.equal(view.state().error, undefined)
   assert.equal(view.box.children.length, 3)
+  view.close()
+}))
+
+test('zooming draws the open file again without fetching it, even mid-draw', () => settled(async () => {
+  const view = mount()
+  view.open('a.pdf')
+  await until(() => view.state().loading === false, 'the pages')
+  const width = view.box.children[0].width
+  view.setZoom(150)
+  view.setZoom(200)
+  await until(() => view.box.children.length === 3 && view.box.children[0].width > width * 1.9, 'the zoomed pages')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(view.state().error, undefined)
+  assert.equal(view.box.children.length, 3)
+  assert.equal(view.calls.length, 1)
   view.close()
 }))
 

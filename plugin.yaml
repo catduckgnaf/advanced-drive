@@ -47,6 +47,21 @@ config_schema:
       Extra files the Hermes config drive opens read-only, as {"file name": "what to edit instead"}. SOUL.md and
       a profile's model-fleet-policy.yaml are always read-only there.
     default: {}
+  viewer_appearance:
+    type: string
+    label: Viewer appearance
+    description: "The viewer's colors: theme (match the Hermes theme), light, dark or default (Hermes default colors)."
+    default: theme
+  viewer_font_size:
+    type: integer
+    label: Viewer text size
+    description: Default text size in the viewer, in percent (50 to 300).
+    default: 100
+  list_font_size:
+    type: integer
+    label: File list size
+    description: Text size of the file list, in percent (80 to 200).
+    default: 100
   single_click_files:
     type: boolean
     label: Open files with one click

@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { readFile } from 'node:fs/promises'
 import { layoutPatch, layoutPreferences } from '../desktop/layout.mjs'
+import { viewerPatch, viewerPreferences } from '../desktop/appearance.mjs'
 
 const src = await readFile(new URL('../desktop/plugin.src.js', import.meta.url), 'utf8')
 const body = src.slice(src.indexOf('  const search = async () => {'), src.indexOf('  const onKeyDown =', src.indexOf('  const search = async () => {')))
@@ -76,8 +77,8 @@ test('focus does not overwrite an optimistic layout while its save is pending', 
     addEventListener: (_window, _event, fn) => { focus = fn; return () => {} }
   }
   const post = () => new Promise(resolve => { resolveSave = resolve })
-  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
-  const useLayout = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, post, x => x, {})
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'viewerPreferences', 'viewerPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  const useLayout = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, viewerPreferences, viewerPatch, post, x => x, {})
   const [, update] = useLayout(ctx)
   await Promise.resolve(); await Promise.resolve()
   update('viewer', 'below')
@@ -107,8 +108,8 @@ test('a failed save reconciles after a queued update without losing it', async (
     addEventListener: () => () => {}
   }
   const post = (_ctx, _path, { settings: patch }) => new Promise((resolve, reject) => saves.push({ patch, resolve: () => { Object.assign(settings, patch); resolve({}) }, reject }))
-  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
-  const [, update] = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, post, x => x, {})(ctx)
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'viewerPreferences', 'viewerPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  const [, update] = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, viewerPreferences, viewerPatch, post, x => x, {})(ctx)
   const flush = () => new Promise(resolve => setImmediate(resolve))
   await flush()
   update('viewer', 'below')
@@ -118,11 +119,11 @@ test('a failed save reconciles after a queued update without losing it', async (
   await flush()
   assert.equal(saves.length, 2)
   assert.deepEqual(saves[1].patch, { browser_layout: 'side-by-side' })
-  assert.deepEqual(layout, { viewer: 'below', browsers: 'side-by-side' })
+  assert.deepEqual(layout, { viewer: 'below', browsers: 'side-by-side', ...viewerPreferences() })
   assert.equal(reads.length, 1)
   saves[1].resolve()
   await flush()
-  assert.deepEqual(layout, { viewer: 'beside', browsers: 'side-by-side' })
+  assert.deepEqual(layout, { viewer: 'beside', browsers: 'side-by-side', ...viewerPreferences() })
   assert.equal(reads.length, 2)
   assert.match(error, /Could not save layout: offline/)
 })
@@ -141,8 +142,8 @@ test('a new update during reconciliation invalidates the stale read', async () =
     addEventListener: () => () => {}
   }
   const post = (_ctx, _path, { settings }) => new Promise((resolve, reject) => saves.push({ settings, resolve, reject }))
-  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
-  const [, update] = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, post, x => x, {})(ctx)
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'viewerPreferences', 'viewerPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  const [, update] = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, viewerPreferences, viewerPatch, post, x => x, {})(ctx)
   const flush = () => new Promise(resolve => setImmediate(resolve))
   reads[0]({ settings: {} }); await flush()
   update('viewer', 'below'); await flush()
@@ -150,12 +151,12 @@ test('a new update during reconciliation invalidates the stale read', async () =
   assert.equal(reads.length, 2)
   update('browsers', 'side-by-side')
   reads[1]({ settings: {} }); await flush()
-  assert.deepEqual(layout, { viewer: 'below', browsers: 'side-by-side' })
+  assert.deepEqual(layout, { viewer: 'below', browsers: 'side-by-side', ...viewerPreferences() })
   assert.equal(saves.length, 2)
   saves[1].resolve({}); await flush()
   assert.equal(reads.length, 3)
   reads[2]({ settings: { browser_layout: 'side-by-side' } }); await flush()
-  assert.deepEqual(layout, { viewer: 'beside', browsers: 'side-by-side' })
+  assert.deepEqual(layout, { viewer: 'beside', browsers: 'side-by-side', ...viewerPreferences() })
 })
 
 test('a newer focus settings read wins over an older response', async () => {
@@ -168,8 +169,8 @@ test('a newer focus settings read wins over an older response', async () => {
   }
   const reads = []
   const ctx = { rest: () => new Promise(resolve => reads.push(resolve)), addEventListener: (_w, _e, fn) => { focus = fn; return () => {} } }
-  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
-  makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, () => {}, x => x, {})(ctx)
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'viewerPreferences', 'viewerPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, viewerPreferences, viewerPatch, () => {}, x => x, {})(ctx)
   focus()
   const flush = () => new Promise(resolve => setImmediate(resolve))
   reads[1]({ settings: { viewer_layout: 'below' } }); await flush()

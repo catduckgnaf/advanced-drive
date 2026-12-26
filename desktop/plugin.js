@@ -2407,6 +2407,7 @@ import {
   relativeTime,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
+  useTheme,
   useValue
 } from "@hermes/plugin-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -2470,6 +2471,192 @@ function resizePair(weights, i3, ratio) {
   w3[i3] = Math.min(pair - minimum, Math.max(minimum, at3));
   w3[i3 + 1] = pair - w3[i3];
   return w3;
+}
+
+// desktop/appearance.mjs
+var APPEARANCES = [
+  ["theme", "Match Hermes theme"],
+  ["light", "Light"],
+  ["dark", "Dark"],
+  ["default", "Hermes default colors"]
+];
+var FONT_SIZES = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+var LIST_SIZES = [80, 90, 100, 110, 125, 150, 175, 200];
+var CONTRAST = 4.5;
+var LIGHT = { bg: "#ffffff", fg: "#000000", muted: "#555555", accent: "#0b57d0", stroke: "#c9c9c9", dark: false };
+var DARK = { bg: "#1e1e1e", fg: "#e6e6e6", muted: "#a8a8a8", accent: "#8ab4f8", stroke: "#4a4a4a", dark: true };
+var DEFAULT_LIGHT = { bg: "#ffffff", fg: "#1f2328", muted: "#656d76", accent: "#0053fd", stroke: "#d0d7de", dark: false };
+var DEFAULT_DARK = { bg: "#0d1117", fg: "#e6edf3", muted: "#7d8590", accent: "#4a84fe", stroke: "#30363d", dark: true };
+function viewerPreferences(settings = {}) {
+  const size = (value, sizes) => Number.isInteger(value) && value >= sizes[0] && value <= sizes[sizes.length - 1] ? value : 100;
+  return {
+    appearance: APPEARANCES.some(([k3]) => k3 === settings.viewer_appearance) ? settings.viewer_appearance : "theme",
+    font: size(settings.viewer_font_size, FONT_SIZES),
+    list: size(settings.list_font_size, LIST_SIZES)
+  };
+}
+function viewerPatch(key, value) {
+  if (key === "appearance" && APPEARANCES.some(([k3]) => k3 === value)) return { viewer_appearance: value };
+  if (key === "font" && FONT_SIZES.includes(Number(value))) return { viewer_font_size: Number(value) };
+  if (key === "list" && LIST_SIZES.includes(Number(value))) return { list_font_size: Number(value) };
+  throw new Error("Invalid viewer preference");
+}
+function stepSize(size, by) {
+  if (by > 0) return FONT_SIZES.find((s3) => s3 > size) ?? FONT_SIZES[FONT_SIZES.length - 1];
+  return [...FONT_SIZES].reverse().find((s3) => s3 < size) ?? FONT_SIZES[0];
+}
+function parseColor(text) {
+  const s3 = String(text ?? "").trim().toLowerCase();
+  if (s3 === "transparent") return [0, 0, 0, 0];
+  let m3 = /^#([0-9a-f]{3,8})$/.exec(s3);
+  if (m3) {
+    let h4 = m3[1];
+    if (h4.length === 3 || h4.length === 4) h4 = [...h4].map((c3) => c3 + c3).join("");
+    if (h4.length !== 6 && h4.length !== 8) return null;
+    const n3 = (i3) => parseInt(h4.slice(i3, i3 + 2), 16);
+    return [n3(0), n3(2), n3(4), h4.length === 8 ? n3(6) / 255 : 1];
+  }
+  m3 = /^(rgba?|color)\((.*)\)$/.exec(s3);
+  if (!m3) return null;
+  let parts = m3[2].split(/[\s,/]+/).filter(Boolean);
+  let scale = 1;
+  if (m3[1] === "color") {
+    if (parts[0] !== "srgb") return null;
+    parts = parts.slice(1);
+    scale = 255;
+  }
+  if (parts.length < 3) return null;
+  const out = parts.slice(0, 3).map((p2) => p2.endsWith("%") ? parseFloat(p2) * 2.55 : parseFloat(p2) * scale);
+  const a3 = parts[3] === void 0 ? 1 : parts[3].endsWith("%") ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
+  return [...out, a3].every(Number.isFinite) ? [...out, a3] : null;
+}
+var hex = (c3) => `#${c3.slice(0, 3).map((v3) => Math.round(Math.min(255, Math.max(0, v3))).toString(16).padStart(2, "0")).join("")}`;
+function over(top, under) {
+  const a3 = top[3];
+  return [0, 1, 2].map((i3) => top[i3] * a3 + under[i3] * (1 - a3)).concat(1);
+}
+var mix = (a3, b3, t3) => [0, 1, 2].map((i3) => a3[i3] + (b3[i3] - a3[i3]) * t3).concat(1);
+function luminance(c3) {
+  const [r3, g3, b3] = c3.slice(0, 3).map((v3) => {
+    const x3 = v3 / 255;
+    return x3 <= 0.04045 ? x3 / 12.92 : ((x3 + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r3 + 0.7152 * g3 + 0.0722 * b3;
+}
+function contrast(a3, b3) {
+  const [x3, y3] = [luminance(parseColor(a3) || a3), luminance(parseColor(b3) || b3)].sort((p2, q3) => q3 - p2);
+  return (x3 + 0.05) / (y3 + 0.05);
+}
+var WHITE = [255, 255, 255, 1];
+var BLACK = [0, 0, 0, 1];
+function readable(color, bg, ratio = CONTRAST) {
+  const back = parseColor(bg);
+  const ink = over(parseColor(color) || BLACK, back);
+  if (contrast(ink, back) >= ratio) return hex(ink);
+  const end = contrast(WHITE, back) > contrast(BLACK, back) ? WHITE : BLACK;
+  let low = 0;
+  let high = 1;
+  for (let i3 = 0; i3 < 12; i3++) {
+    const t3 = (low + high) / 2;
+    if (contrast(hex(mix(ink, end, t3)), back) >= ratio) high = t3;
+    else low = t3;
+  }
+  return hex(mix(ink, end, high));
+}
+var saturation = (c3) => (Math.max(...c3.slice(0, 3)) - Math.min(...c3.slice(0, 3))) / 255;
+function dimmed(color, page) {
+  let out = color;
+  for (let t3 = 0; luminance(out) > 0.09 && t3 <= 1; t3 += 0.05) out = mix(color, page, t3);
+  return out;
+}
+function viewerPalette(appearance, theme, mode) {
+  if (appearance === "light") return LIGHT;
+  if (appearance === "dark") return DARK;
+  const fallback = mode === "dark" ? DEFAULT_DARK : DEFAULT_LIGHT;
+  let base = fallback;
+  const c3 = appearance === "theme" ? theme?.colors : null;
+  const bg = parseColor(c3?.background);
+  if (bg) {
+    const page = over(bg, parseColor(fallback.bg));
+    const dark = contrast(page, WHITE) > contrast(page, BLACK);
+    const family = dark ? DEFAULT_DARK : DEFAULT_LIGHT;
+    const pick = (value, other) => parseColor(value) ? value : other;
+    base = {
+      bg: hex(page),
+      dark,
+      fg: pick(c3.foreground, family.fg),
+      muted: pick(c3.mutedForeground, family.muted),
+      accent: pick(c3.primary, family.accent),
+      stroke: hex(over(parseColor(pick(c3.border, family.stroke)), page))
+    };
+  }
+  const soft = hex(mix(parseColor(base.bg), parseColor(base.dark ? "#ffffff" : "#000000"), 0.05));
+  const on2 = (color) => readable(readable(color, soft), base.bg);
+  return { ...base, soft, fg: on2(base.fg), muted: on2(base.muted), accent: on2(base.accent) };
+}
+function paletteStyle(p2) {
+  const soft = p2.soft || hex(mix(parseColor(p2.bg), parseColor(p2.dark ? "#ffffff" : "#000000"), 0.05));
+  const on2 = (color) => readable(readable(color, soft), p2.bg);
+  return {
+    "--adr-page": p2.bg,
+    "--adr-ink": p2.fg,
+    "--ui-text-primary": p2.fg,
+    "--ui-text-secondary": on2(p2.muted),
+    "--ui-text-tertiary": on2(p2.muted),
+    "--ui-text-quaternary": on2(p2.muted),
+    "--ui-bg-primary": p2.bg,
+    "--ui-bg-secondary": soft,
+    "--ui-bg-tertiary": soft,
+    "--ui-bg-elevated": soft,
+    "--ui-stroke-primary": p2.stroke,
+    "--ui-stroke-secondary": p2.stroke,
+    "--ui-accent": on2(p2.accent),
+    "--ui-success": on2(p2.dark ? "#56d364" : "#116329"),
+    "--ui-destructive": on2(p2.dark ? "#ff7b72" : "#b3261e"),
+    "--ui-warn": on2(p2.dark ? "#d29922" : "#8a5300"),
+    backgroundColor: p2.bg,
+    color: p2.fg,
+    colorScheme: p2.dark ? "dark" : "light"
+  };
+}
+var SIDES = ["Top", "Right", "Bottom", "Left"];
+var TOUCHED = ["color", "backgroundColor", ...SIDES.map((s3) => `border${s3}Color`)];
+function recolor(container, palette, getStyle) {
+  for (const [el2, before] of container.adrOriginals || []) Object.assign(el2.style, before);
+  container.adrOriginals = [];
+  if (!palette) return;
+  const page = parseColor(palette.bg);
+  const backgrounds = /* @__PURE__ */ new Map();
+  for (const el2 of container.querySelectorAll("*")) {
+    if (el2.tagName === "STYLE" || !el2.style) continue;
+    const style = getStyle(el2);
+    const under = backgrounds.get(el2.parentElement) || page;
+    const own = parseColor(style.backgroundColor);
+    const change = {};
+    let back = under;
+    if (own && own[3] > 0) {
+      back = over(own, under);
+      if (palette.dark && luminance(back) > 0.09) {
+        back = dimmed(back, page);
+        change.backgroundColor = hex(back);
+      }
+    }
+    back = parseColor(hex(back));
+    backgrounds.set(el2, back);
+    const ink = parseColor(style.color);
+    if (ink && contrast(over(ink, back), back) < CONTRAST) {
+      change.color = readable(saturation(ink) < 0.15 ? palette.fg : hex(ink), hex(back));
+    }
+    for (const side of SIDES) {
+      if (!(parseFloat(style[`border${side}Width`]) > 0)) continue;
+      const line = parseColor(style[`border${side}Color`]);
+      if (line && line[3] > 0 && contrast(over(line, back), back) < 1.5) change[`border${side}Color`] = palette.stroke;
+    }
+    if (Object.keys(change).length) {
+      container.adrOriginals.push([el2, Object.fromEntries(TOUCHED.map((k3) => [k3, el2.style[k3]]))]);
+      Object.assign(el2.style, change);
+    }
+  }
 }
 
 // node_modules/docx-preview/dist/docx-preview.mjs
@@ -17299,9 +17486,9 @@ function hsl2RGB(hsl) {
   for (var i3 = 0; i3 != 3; ++i3) rgb[i3] = Math.round(rgb[i3] * 255);
   return rgb;
 }
-function rgb_tint(hex, tint) {
-  if (tint === 0) return hex;
-  var hsl = rgb2HSL(hex2RGB(hex));
+function rgb_tint(hex2, tint) {
+  if (tint === 0) return hex2;
+  var hsl = rgb2HSL(hex2RGB(hex2));
   if (tint < 0) hsl[2] = hsl[2] * (1 + tint);
   else hsl[2] = 1 - (1 - hsl[2]) * (1 - tint);
   return rgb2Hex(hsl2RGB(hsl));
@@ -99005,6 +99192,7 @@ var PREVIEWABLE = /\.(docx|xlsx|pdf)$/i;
 var TEXTUAL = /\.(md|markdown|txt|text|ya?ml|json|jsonc|csv|tsv|ini|toml|conf|cfg|log|xml|html?|css|m?js|ts|py|sh|env\.example)$/i;
 var NOTE = /\.md$/i;
 var MAX_PDF_PAGES = 60;
+var PDF_PIXELS = 256e6;
 var MAX_PREVIEW_SHEETS = 32;
 var MAX_PREVIEW_ROWS = 1e3;
 var MAX_PREVIEW_COLUMNS = 200;
@@ -99061,14 +99249,15 @@ var CSS2 = `
 .adr-tog{font-size:12px;padding:2px 6px;border-radius:5px;cursor:pointer;color:var(--ui-text-quaternary);user-select:none}
 .adr-tog:hover{background:var(--ui-bg-secondary)}
 .adr-tog[data-on=true]{color:var(--ui-accent)}
-.adr-body{flex:1;min-height:0;overflow:auto}
-.adr-row{display:grid;grid-template-columns:18px minmax(0,1fr) 84px 110px;align-items:center;gap:8px;padding:4px 14px;cursor:default;user-select:none;white-space:nowrap}
+.adr-body{flex:1;min-height:0;overflow:auto;container-type:inline-size;font-size:calc(13px*var(--adr-list,1))}
+.adr-row{display:grid;grid-template-columns:18px minmax(0,1fr) calc(84px*var(--adr-list,1)) calc(110px*var(--adr-list,1));align-items:center;gap:8px;padding:4px 14px;cursor:default;user-select:none;white-space:nowrap}
 .adr-row:hover{background:var(--ui-bg-secondary)}
 .adr-row[data-sel=true]{background:var(--ui-bg-tertiary,var(--ui-bg-secondary));box-shadow:inset 2px 0 0 var(--ui-accent)}
 .adr-row[data-dim=true]{opacity:.5}
-.adr-row-head{color:var(--ui-text-quaternary);font-size:11px;padding-top:6px;padding-bottom:4px;position:sticky;top:0;background:var(--ui-bg-primary,transparent);z-index:1}
+.adr-row-head{color:var(--ui-text-quaternary);font-size:calc(11px*var(--adr-list,1));padding-top:6px;padding-bottom:4px;position:sticky;top:0;background:var(--ui-bg-primary,transparent);z-index:1}
 .adr-row-head:hover{background:var(--ui-bg-primary,transparent)}
 .adr-ico{color:var(--ui-text-quaternary);text-align:center}
+@container (max-width:30em){.adr-row{grid-template-columns:18px minmax(0,1fr) max-content}.adr-row>:nth-child(4){display:none}}
 .adr-ico[data-dir=true]{color:var(--ui-accent)}
 .adr-select-icon{font:inherit;border:0;padding:0;background:transparent;cursor:pointer;border-radius:3px}
 .adr-select-icon:focus-visible{outline:2px solid var(--ui-accent)}
@@ -99076,7 +99265,8 @@ var CSS2 = `
 .adr-settings label.adr-check-setting{flex-direction:row;align-items:center;gap:8px}
 .adr-settings textarea{min-height:100px;font-family:ui-monospace,Consolas,monospace;resize:vertical}
 .adr-name{overflow:hidden;text-overflow:ellipsis}
-.adr-num{text-align:right;color:var(--ui-text-tertiary);font-size:11.5px;font-variant-numeric:tabular-nums}
+.adr-num{text-align:right;color:var(--ui-text-tertiary);font-size:calc(11.5px*var(--adr-list,1));font-variant-numeric:tabular-nums}
+.adr-btn{font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;cursor:pointer;color:var(--ui-text-primary);background:var(--ui-bg-secondary);border:1px solid var(--ui-stroke-secondary)}
 .adr-note{padding:10px 14px;color:var(--ui-text-tertiary);font-size:12px}
 .adr-sel{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 14px;border-top:1px solid var(--ui-stroke-secondary);flex-shrink:0}
 .adr-sel-path{flex:1;min-width:120px;font-size:11.5px;color:var(--ui-text-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Consolas,monospace}
@@ -99094,15 +99284,21 @@ var CSS2 = `
 .adr-viewer-slot{min-width:0;min-height:0;overflow:hidden}
 .adr-work[data-viewer=beside]>.adr-viewer-slot{min-width:320px}
 .adr-viewer-slot>.adr-prev{border-left:0}
-.adr-prev-head{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
-.adr-prev-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.adr-prev-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
+.adr-size{flex-shrink:0;white-space:nowrap;font-size:11.5px;color:var(--ui-text-tertiary);font-variant-numeric:tabular-nums}
+.adr-look{font:inherit;font-size:11.5px;max-width:140px;color:var(--ui-text-primary);background:var(--ui-bg-secondary);border:1px solid var(--ui-stroke-secondary);border-radius:4px}
+.adr-zoom{display:flex;align-items:center;flex-shrink:0}
+.adr-prev-head strong{flex:1;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .adr-prev-body{flex:1;min-height:0;overflow:auto}
 .adr-prev-body iframe{width:100%;height:100%;border:0;display:block}
 .adr-doc{padding:16px;background:var(--ui-bg-secondary)}
+.adr-doc section.docx{background-color:var(--adr-page,#fff);color:var(--adr-ink,#000);box-shadow:0 0 0 1px var(--ui-stroke-secondary);margin-bottom:16px;padding:24px;min-width:0;overflow-x:auto}
+.adr-doc[data-dark=true] img{background:#fff}
+.adr-doc[data-recolored=true] *::before{color:inherit!important}
 .adr-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-tab{font:inherit;font-size:12px;padding:2px 8px;border-radius:5px;border:1px solid transparent;background:transparent;color:var(--ui-text-secondary);cursor:pointer}
 .adr-tab[aria-selected=true]{border-color:var(--ui-stroke-secondary);color:var(--ui-text-primary);background:var(--ui-bg-secondary)}
-.adr-grid{border-collapse:collapse;font-size:12px}
+.adr-grid{border-collapse:collapse;font-size:calc(12px*var(--adr-zoom,1))}
 .adr-grid td{border:1px solid var(--ui-stroke-secondary);padding:3px 6px;white-space:pre-wrap;vertical-align:top}
 .adr-center{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
 .adr-settings{display:flex;flex-direction:column;gap:10px;max-width:620px;padding:4px 0}
@@ -99132,26 +99328,28 @@ var CSS2 = `
 .adr-diff .h{color:var(--ui-text-tertiary)}
 .adr-banner{padding:6px 14px;font-size:12px;line-height:17px;color:var(--ui-text-secondary);background:var(--ui-bg-secondary);border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-banner[data-kind=error]{color:var(--ui-destructive,#d9534f)}
-.adr-editor{flex:1;min-height:0;width:100%;resize:none;border:0;outline:none;padding:12px 14px;font:12.5px/1.55 ui-monospace,Consolas,monospace;background:transparent;color:inherit;tab-size:2;white-space:pre;overflow:auto}
-.adr-text{margin:0;padding:12px 14px;font:12.5px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.adr-editor{flex:1;min-height:0;width:100%;resize:none;border:0;outline:none;padding:12px 14px;font:calc(12.5px*var(--adr-zoom,1))/1.55 ui-monospace,Consolas,monospace;background:transparent;color:inherit;tab-size:2;white-space:pre;overflow:auto}
+.adr-text{margin:0;padding:12px 14px;font:calc(12.5px*var(--adr-zoom,1))/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .adr-edit-body{flex:1;min-height:0;display:flex;flex-direction:column}
-.adr-pdf{display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px;background:var(--ui-bg-secondary)}
-.adr-pdf canvas{max-width:100%;height:auto;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.adr-pdf{display:flex;flex-direction:column;align-items:safe center;gap:12px;padding:12px;background:var(--ui-bg-secondary)}
+.adr-pdf canvas{max-width:100%;height:auto;flex-shrink:0;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.adr-pdf[data-zoomed=true] canvas{max-width:none}
+.adr-pdf[data-invert=true] canvas{filter:invert(1) hue-rotate(180deg)}
 .adr-trash{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--ui-stroke-secondary)}
 .adr-trash small{display:block;font-size:11px;color:var(--ui-text-tertiary)}
 .adr-hit{padding:6px 14px;cursor:pointer}
 .adr-hit:hover{background:var(--ui-bg-secondary)}
-.adr-hit b{font-size:12.5px;display:block}
-.adr-hit span{font-size:11.5px;color:var(--ui-text-tertiary);display:block;overflow-wrap:anywhere}
+.adr-hit b{font-size:calc(12.5px*var(--adr-list,1));display:block}
+.adr-hit span{font-size:calc(11.5px*var(--adr-list,1));color:var(--ui-text-tertiary);display:block;overflow-wrap:anywhere}
 .adn{padding:16px 20px 40px}
 .adn-crumbs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--ui-text-tertiary);margin-bottom:6px}
 .adn-fill{flex:1}
-.adn-h1{font-size:22px;font-weight:700;line-height:1.2;margin:0 0 12px}
-.adn-props{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:4px 16px;font-size:12.5px;padding:10px 12px;border-radius:8px;background:var(--ui-bg-secondary);margin:0 0 16px}
+.adn-h1{font-size:calc(22px*var(--adr-zoom,1));font-weight:700;line-height:1.2;margin:0 0 12px}
+.adn-props{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:4px 16px;font-size:calc(12.5px*var(--adr-zoom,1));padding:10px 12px;border-radius:8px;background:var(--ui-bg-secondary);margin:0 0 16px}
 .adn-props dt{color:var(--ui-text-tertiary)}
 .adn-props dd{margin:0;overflow-wrap:anywhere;display:flex;gap:4px;flex-wrap:wrap}
 .adn-pill{font-size:11px;padding:0 6px;border-radius:4px;background:var(--ui-bg-tertiary,var(--ui-stroke-secondary))}
-.adn-md{font-size:14px;line-height:1.65}
+.adn-md{font-size:calc(14px*var(--adr-zoom,1));line-height:1.65}
 .adn-md h1,.adn-md h2,.adn-md h3,.adn-md h4,.adn-md h5,.adn-md h6{line-height:1.3;margin:1.3em 0 .5em;font-weight:650}
 .adn-md h1{font-size:1.55em}.adn-md h2{font-size:1.3em}.adn-md h3{font-size:1.12em}.adn-md h4,.adn-md h5,.adn-md h6{font-size:1em}
 .adn-md p{margin:.6em 0}
@@ -99163,11 +99361,11 @@ var CSS2 = `
 .adn-md li[data-task=true] .adn-check{background:var(--ui-accent);border-color:var(--ui-accent)}
 .adn-md li[data-task=true]>p{color:var(--ui-text-tertiary);text-decoration:line-through}
 .adn-md code{font-family:ui-monospace,Consolas,monospace;font-size:.88em;padding:1px 5px;border-radius:4px;background:var(--ui-bg-secondary)}
-.adn-md pre{background:var(--ui-bg-secondary);border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:12.5px;line-height:1.55;margin:.8em 0}
+.adn-md pre{background:var(--ui-bg-secondary);border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:.9em;line-height:1.55;margin:.8em 0}
 .adn-md pre code{padding:0;background:none;font-size:inherit}
 .adn-md blockquote{margin:.8em 0;padding:2px 14px;border-left:3px solid var(--ui-stroke-primary,var(--ui-stroke-secondary));color:var(--ui-text-secondary)}
 .adn-md hr{border:0;border-top:1px solid var(--ui-stroke-secondary);margin:1.6em 0}
-.adn-md table{border-collapse:collapse;margin:.8em 0;font-size:13px;display:block;overflow-x:auto}
+.adn-md table{border-collapse:collapse;margin:.8em 0;font-size:.93em;display:block;overflow-x:auto}
 .adn-md th,.adn-md td{border:1px solid var(--ui-stroke-secondary);padding:5px 10px}
 .adn-md th{background:var(--ui-bg-secondary);font-weight:600}
 .adn-md mark{background:color-mix(in srgb,var(--ui-accent) 28%,transparent);color:inherit;border-radius:3px;padding:0 2px}
@@ -99185,7 +99383,7 @@ var CSS2 = `
 .adn-embed{margin:.6em 0;padding:8px 12px;border:1px dashed var(--ui-stroke-secondary);border-radius:8px;font-size:13px;display:flex;gap:8px;align-items:center}
 .adn-back{margin-top:32px;padding-top:12px;border-top:1px solid var(--ui-stroke-secondary)}
 .adn-back h3{font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ui-text-tertiary);margin:0 0 8px}
-.adn-back ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:13px}
+.adn-back ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:calc(13px*var(--adr-zoom,1))}
 .adn-foot{font-size:11px;color:var(--ui-text-quaternary)}
 `;
 var $request = atom(null);
@@ -99495,15 +99693,62 @@ function openDialog(dlg) {
   $dialog.set(d3);
 }
 var CANCEL = { label: "Cancel", variant: "ghost" };
-function Pane({ item, nav, onClose, title, tools = [], children }) {
+var sizeLabel = (n3) => Number.isFinite(n3) && n3 >= 0 ? fmtSize(n3) : "";
+function usePalette(appearance) {
+  const { theme, resolvedMode } = useTheme();
+  return viewerPalette(appearance, theme, resolvedMode);
+}
+function ViewTools({ view, pdf }) {
+  const zoom = pdf ? view.pdfZoom : view.zoom;
+  const set = pdf ? view.setPdfZoom : view.setZoom;
+  const what = pdf ? "zoom" : "text size";
+  const step = (by, label, text) => jsx("button", {
+    type: "button",
+    className: "adr-tool",
+    title: label,
+    "aria-label": label,
+    onClick: () => set(stepSize(zoom, by)),
+    children: text
+  });
+  return jsxs("span", { className: "adr-zoom", children: [
+    jsx("select", {
+      className: "adr-look",
+      value: view.appearance,
+      "aria-label": "Viewer appearance",
+      title: "Viewer appearance",
+      onChange: (ev) => view.setAppearance(ev.target.value),
+      children: APPEARANCES.map(([value, label]) => jsx("option", { value, children: label }, value))
+    }),
+    step(-1, pdf ? "Zoom out" : "Smaller text", pdf ? "\u2212" : "A\u2212"),
+    jsx("button", {
+      type: "button",
+      className: "adr-tool",
+      title: `Reset ${what}`,
+      "aria-label": `Reset ${what}`,
+      onClick: () => set(null),
+      children: `${zoom}%`
+    }),
+    step(1, pdf ? "Zoom in" : "Larger text", pdf ? "+" : "A+")
+  ] });
+}
+function Pane({ item, nav, onClose, title, size, view, pdf, tools = [], children }) {
+  const palette = usePalette(view?.appearance);
+  const known = sizeLabel(size ?? item.size);
   return jsxs("aside", { className: "adr-prev", "aria-label": `Preview ${item.name}`, children: [
     jsxs("div", { className: "adr-prev-head", children: [
       nav?.back && jsx(Button2, { size: "sm", variant: "ghost", onClick: nav.back, children: "\u2190 Back" }),
       jsx("strong", { title: item.abs, children: title || item.name }),
+      known && jsx("span", { className: "adr-size", title: "File size", children: known }),
       ...tools.filter(Boolean),
+      view && jsx(ViewTools, { view, pdf }),
       jsx(Button2, { size: "sm", variant: "ghost", onClick: onClose, children: "Close" })
     ] }),
-    jsx("div", { className: "adr-prev-body", children })
+    jsx("div", {
+      className: "adr-prev-body",
+      "data-look": view?.appearance,
+      style: view ? { ...paletteStyle(palette), "--adr-zoom": view.zoom / 100 } : void 0,
+      children
+    })
   ] });
 }
 function viewerKind(item, drive) {
@@ -99513,14 +99758,14 @@ function viewerKind(item, drive) {
   if (drive?.type === "vault" && NOTE.test(item.rel) && !item.edit) return "note";
   return "text";
 }
-function Viewer({ ctx, item: first, drive, onClose }) {
+function Viewer({ ctx, item: first, drive, onClose, view }) {
   const [stack, setStack] = useState([first]);
   const item = stack[stack.length - 1];
   const nav = {
     open: (next) => setStack((s3) => [...s3, next]),
     back: stack.length > 1 ? () => setStack((s3) => s3.slice(0, -1)) : null
   };
-  const props = { ctx, item, drive, nav, onClose };
+  const props = { ctx, item, drive, nav, onClose, view };
   const key = `${stack.length}:${item.rel}:${item.edit ? "e" : ""}`;
   switch (viewerKind(item, drive)) {
     case "trash":
@@ -99535,14 +99780,18 @@ function Viewer({ ctx, item: first, drive, onClose }) {
       return jsx(TextView, props, key);
   }
 }
-function PdfPreview({ ctx, item, drive, nav, onClose }) {
+function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
   const pages = useRef(null);
   const [state, setState] = useState({ loading: true });
   const act = useMemo(() => actions(ctx), [ctx]);
+  const [open, setOpen] = useState(null);
+  const [invert, setInvert] = useState(false);
+  const zoom = view?.pdfZoom ?? 100;
   useEffect(() => {
     let cancelled = false;
     let session = null;
     setState({ loading: true });
+    setOpen(null);
     (async () => {
       const raw = unwrap(await ctx.rest(`/preview?${query({ root: item.root, path: item.rel })}`));
       if (cancelled) return;
@@ -99551,26 +99800,10 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
       const bytes = new Uint8Array(binary.length);
       for (let i3 = 0; i3 < binary.length; i3++) bytes[i3] = binary.charCodeAt(i3);
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdf_worker_min_exports;
+      const size = bytes.length;
       session = pdfSession(getDocument, { data: bytes, useSystemFonts: true });
       const doc = await session.document;
-      const box = pages.current;
-      if (cancelled || !box) return;
-      box.replaceChildren();
-      const shown = Math.min(doc.numPages, MAX_PDF_PAGES);
-      const width = Math.max(240, box.clientWidth - 24);
-      const ratio = window.devicePixelRatio || 1;
-      for (let n3 = 1; n3 <= shown && !cancelled; n3++) {
-        const page = await doc.getPage(n3);
-        const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width * ratio });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        canvas.style.width = `${Math.floor(viewport.width / ratio)}px`;
-        canvas.setAttribute("aria-label", `Page ${n3}`);
-        box.append(canvas);
-        await session.draw(page, { canvasContext: canvas.getContext("2d"), canvas, viewport });
-      }
-      if (!cancelled) setState({ loading: false, pages: doc.numPages, shown });
+      if (!cancelled) setOpen({ session, doc, size });
     })().catch((e3) => {
       if (!cancelled) setState({ loading: false, error: String(e3?.message || e3) });
     });
@@ -99579,23 +99812,65 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
       session?.close();
     };
   }, [ctx, item.root, item.rel]);
+  useEffect(() => {
+    const box = pages.current;
+    if (!open || !box) return void 0;
+    const { session, doc, size } = open;
+    let cancelled = false;
+    (async () => {
+      box.replaceChildren();
+      const shown = Math.min(doc.numPages, MAX_PDF_PAGES);
+      const width = Math.max(240, box.clientWidth - 24) * zoom / 100;
+      const budget = Math.min(16e6, PDF_PIXELS / shown);
+      for (let n3 = 1; n3 <= shown && !cancelled; n3++) {
+        const page = await doc.getPage(n3);
+        if (cancelled) return;
+        const base = page.getViewport({ scale: 1 });
+        const fit = width / base.width;
+        const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(budget / (width * base.height * fit)));
+        const viewport = page.getViewport({ scale: fit * ratio });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        canvas.style.width = `${Math.floor(viewport.width / ratio)}px`;
+        canvas.setAttribute("aria-label", `Page ${n3}`);
+        box.append(canvas);
+        await session.draw(page, { canvasContext: canvas.getContext("2d"), canvas, viewport });
+      }
+      if (!cancelled) setState({ loading: false, pages: doc.numPages, shown, size });
+    })().catch((e3) => {
+      if (!cancelled) setState({ loading: false, error: String(e3?.message || e3) });
+    });
+    return () => {
+      cancelled = true;
+      session.cancel();
+    };
+  }, [open, zoom]);
   const lp = toLocal(drive?.local, item.rel);
   const fallback = state.loading ? null : pdfFallback(state.error, state.pages || 0, lp);
-  return jsx(Pane, { item, nav, onClose, children: [
+  const tools = [jsx("button", {
+    type: "button",
+    className: "adr-tool",
+    "aria-pressed": invert,
+    title: "Show the pages with inverted colors",
+    onClick: () => setInvert((v3) => !v3),
+    children: invert ? "Normal colors" : "Invert"
+  }, "i")];
+  return jsx(Pane, { item, nav, onClose, view, pdf: true, size: state.size, tools, children: [
     state.loading && jsx("div", { className: "adr-note", children: "Loading preview\u2026" }, "l"),
     fallback && jsxs("div", { role: "alert", className: "adr-note", children: [
       jsx("p", { children: fallback.message }),
-      fallback.action === "open" ? jsx(Button2, { size: "sm", variant: "outline", onClick: () => act.open(fallback.target), children: "Open on this computer" }) : jsx(Button2, { size: "sm", variant: "outline", onClick: () => act.copy(item.abs), children: "Copy path" })
+      fallback.action === "open" ? jsx("button", { type: "button", className: "adr-btn", onClick: () => act.open(fallback.target), children: "Open on this computer" }) : jsx("button", { type: "button", className: "adr-btn", onClick: () => act.copy(item.abs), children: "Copy path" })
     ] }, "f"),
     state.shown < state.pages && jsx("div", {
       role: "status",
       className: "adr-note",
       children: `Showing the first ${state.shown} of ${state.pages} pages.`
     }, "c"),
-    jsx("div", { ref: pages, className: "adr-pdf", hidden: Boolean(fallback) }, "p")
+    jsx("div", { ref: pages, className: "adr-pdf", "data-zoomed": zoom > 100, "data-invert": invert, hidden: Boolean(fallback) }, "p")
   ] });
 }
-function TextView({ ctx, item, drive, nav, onClose }) {
+function TextView({ ctx, item, drive, nav, onClose, view }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState(null);
@@ -99636,7 +99911,7 @@ function TextView({ ctx, item, drive, nav, onClose }) {
   const write = async () => {
     try {
       const res = await post(ctx, "/save", { root: item.root, path: item.rel, content: draft, base: data.sha256 });
-      setData((d3) => ({ ...d3, text: draft, sha256: res.sha256 }));
+      setData((d3) => ({ ...d3, text: draft, sha256: res.sha256, size: res.size }));
       setBanner(null);
       host.notify({ kind: "info", message: `Saved ${item.name}` });
       changed();
@@ -99715,7 +99990,7 @@ function TextView({ ctx, item, drive, nav, onClose }) {
       }) : jsx("pre", { className: "adr-text", children: data.text || " " })
     ] });
   }
-  return jsx(Pane, { item, nav, onClose: () => discard(onClose), tools, children: body });
+  return jsx(Pane, { item, nav, view, size: data?.size, onClose: () => discard(onClose), tools, children: body });
 }
 function Inlines({ nodes, go: go2 }) {
   return (nodes || []).map((n3, i3) => jsx(Inline, { n: n3, go: go2 }, i3));
@@ -99853,7 +100128,7 @@ function Properties({ meta }) {
     jsx("dd", { children: show(meta[k3]) }, `${k3}-v`)
   ]) });
 }
-function NoteView({ ctx, item, drive, nav, onClose }) {
+function NoteView({ ctx, item, drive, nav, onClose, view }) {
   const [state, setState] = useState(null);
   const top = useRef(null);
   const go2 = useMemo(() => ({
@@ -99928,7 +100203,7 @@ function NoteView({ ctx, item, drive, nav, onClose }) {
       ] })
     ] });
   }
-  return jsx(Pane, { item, nav, onClose, title: n3?.title, tools, children: body });
+  return jsx(Pane, { item, nav, onClose, view, size: n3?.size, title: n3?.title, tools, children: body });
 }
 function TrashView({ ctx, item, drive, nav, onClose }) {
   const [state, setState] = useState({ loading: true });
@@ -99999,15 +100274,20 @@ function TrashView({ ctx, item, drive, nav, onClose }) {
     children: body
   });
 }
-function DocumentPreview({ ctx, item, nav, onClose }) {
+function DocumentPreview({ ctx, item, nav, onClose, view }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const docHost = useRef(null);
+  const [drawn, setDrawn] = useState(0);
+  const [size, setSize] = useState(void 0);
+  const palette = usePalette(view?.appearance);
+  const zoom = view?.zoom ?? 100;
   const lower = item.name.toLowerCase();
   useEffect(() => {
     let cancelled = false;
     setData(null);
     setError("");
+    setSize(void 0);
     const q3 = `?root=${encodeURIComponent(item.root)}&path=${encodeURIComponent(item.rel)}`;
     ctx.rest(`/preview${q3}`).then((res) => {
       const raw = unwrap(res);
@@ -100018,6 +100298,7 @@ function DocumentPreview({ ctx, item, nav, onClose }) {
       return bytes.buffer;
     }).then((bytes) => {
       if (cancelled) return;
+      setSize(bytes.byteLength);
       if (lower.endsWith(".docx")) {
         setData({ docx: bytes });
       } else {
@@ -100068,18 +100349,24 @@ function DocumentPreview({ ctx, item, nav, onClose }) {
         });
       });
       target.replaceChildren(...staging.childNodes);
+      target.adrOriginals = [];
+      setDrawn((n3) => n3 + 1);
     }).catch((e3) => {
       if (!cancelled) setError(String(e3?.message || e3));
     });
     return () => {
       cancelled = true;
     };
-  }, [data, ctx]);
+  }, [data?.docx, ctx]);
+  const colors = view && view.appearance !== "light" ? palette : null;
+  useEffect(() => {
+    if (docHost.current && drawn) recolor(docHost.current, colors, (el2) => window.getComputedStyle(el2));
+  }, [drawn, JSON.stringify(colors)]);
   const sheet = data?.sheets?.[data.active];
   let body;
   if (error) body = jsx("div", { role: "alert", className: "adr-note", children: `Could not preview this file: ${error}` });
   else if (!data) body = jsx("div", { className: "adr-note", children: "Loading preview\u2026" });
-  else if (data.docx) body = jsx("div", { ref: docHost, className: "adr-doc" });
+  else if (data.docx) body = jsx("div", { ref: docHost, className: "adr-doc", "data-dark": palette.dark, "data-recolored": Boolean(colors), style: { zoom: zoom / 100 } });
   else if (sheet) {
     body = jsxs("div", { children: [
       data.sheets.length > 1 && jsx("div", { role: "tablist", className: "adr-tabs", children: data.sheets.map((s3, i3) => jsx("button", {
@@ -100095,7 +100382,7 @@ function DocumentPreview({ ctx, item, nav, onClose }) {
       }, ri2)) }) })
     ] });
   }
-  return jsx(Pane, { item, nav, onClose, children: body });
+  return jsx(Pane, { item, nav, onClose, view, size, children: body });
 }
 function copyName(name) {
   const dot = name.lastIndexOf(".");
@@ -100254,9 +100541,9 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   }, [drive.key]);
   const crumbs = path ? path.split("/") : [];
   const base = state.path === path && state.data?.abs || drive.root;
-  const itemFor = (e3) => ({ rel: path ? `${path}/${e3.name}` : e3.name, abs: `${base.replace(/\/$/, "")}/${e3.name}`, dir: e3.dir });
+  const itemFor = (e3) => ({ rel: path ? `${path}/${e3.name}` : e3.name, abs: `${base.replace(/\/$/, "")}/${e3.name}`, dir: e3.dir, size: e3.size });
   const ops = useMemo(() => fileOps(ctx, drive, { onPreview, path, setSel }), [ctx, drive, onPreview, path]);
-  const preview = (it3) => onPreview({ root: drive.key, rel: it3.rel, abs: it3.abs, name: it3.rel.split("/").pop() });
+  const preview = (it3) => onPreview({ root: drive.key, rel: it3.rel, abs: it3.abs, name: it3.rel.split("/").pop(), size: it3.size });
   const viewable = (rel) => PREVIEWABLE.test(rel) || TEXTUAL.test(rel);
   const activate = (it3) => {
     if (it3.dir) return go2(it3.rel);
@@ -100265,11 +100552,11 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     if (lp) void act.open(lp);
     else void act.insert(it3.abs);
   };
-  const menuItems = ({ rel, abs, dir, here }) => {
+  const menuItems = ({ rel, abs, dir, size, here }) => {
     const lp = toLocal(drive.local, rel);
     const items = [];
     if (dir && !here) items.push({ label: "Open", run: () => go2(rel) });
-    if (!dir && viewable(rel)) items.push({ label: isVault && NOTE.test(rel) ? "Open note" : "Preview", run: () => preview({ rel, abs, dir }) });
+    if (!dir && viewable(rel)) items.push({ label: isVault && NOTE.test(rel) ? "Open note" : "Preview", run: () => preview({ rel, abs, dir, size }) });
     if (!dir && TEXTUAL.test(rel) && drive.writable) items.push({ label: "Edit", run: () => ops.edit({ rel, abs }) });
     items.push(
       { label: "Open on this computer", disabled: !lp, why: NO_LOCAL, hint: lp, run: () => act.open(lp) },
@@ -100546,8 +100833,11 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     });
   }
   const selLocal = sel && toLocal(drive.local, sel.rel);
+  const listed = sel && !sel.dir && state.data?.entries?.find((e3) => (path ? `${path}/${e3.name}` : e3.name) === sel.rel);
+  const selSize = sel && !sel.dir ? sizeLabel((listed || sel).size) : "";
   const selBar = sel && jsxs("div", { className: "adr-sel", children: [
     jsx("span", { className: "adr-sel-path", title: sel.abs, children: sel.abs }),
+    selSize && jsx("span", { className: "adr-size", title: "File size", children: selSize }),
     sel.dir && jsx(Button2, { size: "sm", variant: "ghost", onClick: () => go2(sel.rel), children: "Open" }),
     !sel.dir && viewable(sel.rel) && jsx(Button2, { size: "sm", variant: "ghost", onClick: () => preview(sel), children: "Preview" }),
     !sel.dir && TEXTUAL.test(sel.rel) && drive.writable && jsx(Button2, { size: "sm", variant: "ghost", onClick: () => ops.edit(sel), children: "Edit" }),
@@ -100842,7 +101132,7 @@ function LocationManager({ ctx, onChange }) {
   ] });
 }
 function useLayoutPreferences(ctx) {
-  const [layout, setLayout] = useState(() => layoutPreferences());
+  const [layout, setLayout] = useState(() => ({ ...layoutPreferences(), ...viewerPreferences() }));
   const [error, setError] = useState("");
   const version2 = useRef(0);
   const queue = useRef(Promise.resolve());
@@ -100854,7 +101144,7 @@ function useLayoutPreferences(ctx) {
       if (pending.current) return;
       const at3 = ++version2.current;
       void ctx.rest("/settings").then(okOrThrow).then((data) => {
-        if (active && at3 === version2.current && data?.settings) setLayout(layoutPreferences(data.settings));
+        if (active && at3 === version2.current && data?.settings) setLayout({ ...layoutPreferences(data.settings), ...viewerPreferences(data.settings) });
       }).catch((e3) => {
         if (active) setError(String(e3?.message || e3));
       });
@@ -100867,10 +101157,10 @@ function useLayoutPreferences(ctx) {
     };
   }, [ctx]);
   const update = (key, value) => {
-    const patch = layoutPatch(key, value);
+    const patch = ["appearance", "font", "list"].includes(key) ? viewerPatch(key, value) : layoutPatch(key, value);
     ++version2.current;
     pending.current++;
-    setLayout((current) => ({ ...current, [key]: value }));
+    setLayout((current) => ({ ...current, [key]: key === "font" || key === "list" ? Number(value) : value }));
     setError("");
     queue.current = queue.current.catch(() => {
     }).then(() => post(ctx, "/settings", { settings: patch })).catch((e3) => {
@@ -100883,7 +101173,7 @@ function useLayoutPreferences(ctx) {
       try {
         const data = okOrThrow(await ctx.rest("/settings"));
         if (!pending.current && at3 === version2.current && data?.settings) {
-          setLayout(layoutPreferences(data.settings));
+          setLayout({ ...layoutPreferences(data.settings), ...viewerPreferences(data.settings) });
           needsReconcile.current = false;
         }
       } catch {
@@ -100905,6 +101195,31 @@ function LayoutControls({ layout, update }) {
     select("browsers", "Browsers", [["stacked", "Stacked"], ["side-by-side", "Side by side"]]),
     select("viewer", "Viewer", [["beside", "Beside"], ["below", "Below"]])
   ] });
+}
+function ViewerControls({ layout, update }) {
+  const select = (key, label, options) => jsxs("label", { children: [
+    label,
+    jsx("select", {
+      value: layout[key],
+      onChange: (ev) => update(key, ev.target.value),
+      children: options.map(([value, text]) => jsx("option", { value, children: text }, value))
+    })
+  ] }, key);
+  const percent = (sizes) => sizes.map((n3) => [n3, `${n3}%`]);
+  return jsxs("div", { className: "adr-layout-controls", children: [
+    select("appearance", "Viewer appearance", APPEARANCES),
+    select("font", "Default text size", percent(FONT_SIZES)),
+    select("list", "File list size", percent(LIST_SIZES))
+  ] });
+}
+function useRememberedSize(ctx, key, base) {
+  const [stored, setStored] = useState(() => ctx.storage.get(key, null));
+  const size = stored && stored.base === base && FONT_SIZES.includes(stored.size) ? stored.size : base;
+  return [size, (next) => {
+    const value = next === null ? null : { size: next, base };
+    setStored(value);
+    ctx.storage.set(key, value);
+  }];
 }
 function DrivePage({ ctx }) {
   const { drives, error, status, reload } = useDrives(ctx);
@@ -100933,6 +101248,16 @@ function DrivePage({ ctx }) {
   const [collapsed, setCollapsedRaw] = useState(() => ctx.storage.get("collapsed", []));
   const [right, setRightRaw] = useState(() => ctx.storage.get("right", []));
   const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx);
+  const [zoom, setZoom] = useRememberedSize(ctx, "viewer-zoom", layout.font);
+  const [pdfZoom, setPdfZoom] = useRememberedSize(ctx, "pdf-zoom", 100);
+  const view = {
+    appearance: layout.appearance,
+    setAppearance: (value) => updateLayout("appearance", value),
+    zoom,
+    setZoom,
+    pdfZoom,
+    setPdfZoom
+  };
   const [viewerShare, setViewerShare] = useState(() => clampPaneShare(ctx.storage.get("viewer-share", 0.46)));
   const workBox = useRef(null);
   const resizeViewer = (position, final) => {
@@ -101045,7 +101370,7 @@ function DrivePage({ ctx }) {
     jsx("div", { className: "adr-rail-foot", children: active.length < keys2.length ? jsx(Button2, { size: "sm", variant: "ghost", onClick: () => setShown(keys2), children: "Show all drives" }) : "Click a drive to show only it; tick drives to stack them. Use an item\u2019s icon or context menu to select it without opening. Drives set to write can be changed; deletes go to each drive's trash." })
   ] });
   const showViewer = preview && visible.some((d3) => d3.key === preview.root);
-  return jsxs("div", { className: "adr", children: [
+  return jsxs("div", { className: "adr", style: { "--adr-list": layout.list / 100 }, children: [
     rail,
     jsxs("div", { className: "adr-main", children: [
       jsx(LayoutControls, { layout, update: updateLayout }),
@@ -101070,7 +101395,7 @@ function DrivePage({ ctx }) {
           style: { flex: `${viewerShare} 1 0` },
           children: jsx(
             Viewer,
-            { ctx, item: preview, drive: drives.find((d3) => d3.key === preview.root), onClose: () => setPreview(null) },
+            { ctx, view, item: preview, drive: drives.find((d3) => d3.key === preview.root), onClose: () => setPreview(null) },
             `${preview.root}:${preview.rel}:${preview.n}`
           )
         })
@@ -101160,6 +101485,9 @@ function SettingsPage({ ctx }) {
     jsx(LayoutControls, { layout, update: updateLayout }),
     layoutError && jsx("p", { role: "alert", className: "adr-err", children: layoutError }),
     jsx("p", { children: "Layout choices are saved immediately in settings. Drag dividers to resize; double-click to reset." }),
+    jsx("h3", { children: "Viewer" }),
+    jsx(ViewerControls, { layout, update: updateLayout }),
+    jsx("p", { children: "Saved immediately. PDFs keep their page colors; their zoom is set in the viewer header." }),
     settingsError && jsx("p", { role: "alert", className: "adr-err", children: `Settings: ${settingsError}` }),
     !draft && !settingsError && jsx("p", { children: "Loading settings\u2026" }),
     draft && jsxs("form", { className: "adr-settings", onSubmit: save, children: [
