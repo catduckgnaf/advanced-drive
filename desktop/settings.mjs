@@ -31,6 +31,25 @@ export function settingsPatch(draft, sharedReadonly = false) {
   return patch
 }
 
+// Update only fields exposed by the editor, retaining all other configuration.
+export function editLocation(original, changes, platform) {
+  const result = original ? { ...original } : { mode: 'read' }
+  for (const field of ['label', 'path', 'type', 'mode']) {
+    if (Object.hasOwn(changes, field)) result[field] = changes[field]
+  }
+  if (Object.hasOwn(changes, 'localPath')) {
+    const local = { ...(original?.local || {}) }
+    const mapping = { ...(local[platform] || {}) }
+    if (changes.localPath) mapping[''] = changes.localPath
+    else delete mapping['']
+    if (Object.keys(mapping).length) local[platform] = mapping
+    else delete local[platform]
+    if (Object.keys(local).length) result.local = local
+    else delete result.local
+  }
+  return result
+}
+
 export function shouldActivate(settings, directory, clickCount) {
   return clickCount === 1 && (directory ? settings.single_click_folders === true : settings.single_click_files === true)
 }
