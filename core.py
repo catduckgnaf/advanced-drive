@@ -316,7 +316,14 @@ def parse_roots(raw: Any) -> list[Root]:
             continue
         default_label = "Hermes config" if kind == "hermes-config" else (PurePosixPath(path).name or path)
         label = str(item.get("label") or default_label).strip()[:80]
-        key = _slug(str(item.get("key") or label))[:40]
+        explicit_key = item.get("key")
+        slug = _slug(str(explicit_key or label))
+        # A collision suffix is appended after truncation. Preserve this exact
+        # canonical form when the manager freezes a backend-generated identity.
+        canonical_collision = isinstance(explicit_key, str) and re.fullmatch(
+            r"[a-z0-9][a-z0-9-]{39}-(?:[2-9]|[1-9][0-9]+)", explicit_key
+        )
+        key = explicit_key if canonical_collision else slug[:40]
         base, n = key, 2
         while key in seen:
             key, n = f"{base}-{n}", n + 1

@@ -15,5 +15,5 @@ test('freezes derived keys without mutating raw entries or explicit keys', () =>
 test('refuses invalid and ambiguous identities instead of redirecting them', () => {
   assert.throws(() => stabilizeLocations(['/bad'], [null]), /invalid/)
   assert.throws(() => stabilizeLocations([{ path: '/a', key: 'same' }, { path: '/b', key: 'same' }], ['same', 'same-2']), /ambiguous/)
-  assert.throws(() => stabilizeLocations(['/a'], ['a'.repeat(40) + '-2']), /too long/)
+  assert.throws(() => stabilizeLocations([{ path: '/a', key: 'wrong' }], ['different']), /ambiguous/)
 })

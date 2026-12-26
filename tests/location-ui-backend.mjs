@@ -51,6 +51,25 @@ async function waitFor(predicate, description) {
 const open = () => ctx.rest('/text?root=docs&path=notes.txt')
 const save = (content, base) => ctx.rest('/save', { method: 'POST', body: { root: 'docs', path: 'notes.txt', content, base } })
 
+// Mount the actual Drive text editor in the same host, retaining the manager state.
+async function saveWithEditor() {
+  const managerSlots = slots, managerMounted = mounted
+  slots = []; mounted = false; effects = []
+  const textView = source.slice(source.indexOf('function TextView('), source.indexOf('// ------------------------------------------------------------------ Obsidian notes'))
+  const makeEditor = new Function('useState', 'useEffect', 'useCallback', 'jsx', 'jsxs', 'Button', 'Pane', 'host', 'changed', 'openDialog', 'CANCEL', `${transport}\n${textView}\nreturn TextView`)
+  const editor = makeEditor(useState, useEffect, fn => fn, jsx, jsx, 'button', 'pane', { notify() {} }, () => {}, () => {}, {})
+  const renderEditor = () => { cursor = 0; return editor({ ctx, item: { root: 'docs', rel: 'notes.txt', name: 'notes.txt', edit: true }, drive: { type: 'files', writable: true }, nav: {}, onClose() {} }) }
+  renderEditor(); mounted = true; effects.forEach(fn => fn())
+  await waitFor(() => nodes(renderEditor()).some(n => n.type === 'textarea'), 'text editor')
+  nodes(renderEditor()).find(n => n.type === 'textarea').props.onChange({ target: { value: 'saved through route\n' } })
+  const saveButton = renderEditor().props.tools.find(n => n.props.children === 'Save')
+  assert.equal(saveButton.props.disabled, false)
+  saveButton.props.onClick()
+  await waitFor(() => renderEditor().props.tools.find(n => n.props.children === 'Save')?.props.disabled, 'editor save')
+  await waitFor(() => slots[0]?.text === 'saved through route\n', 'editor save completion')
+  slots = managerSlots; mounted = managerMounted
+}
+
 render(); mounted = true; effects.forEach(fn => fn())
 await waitFor(() => switchNode(), 'initial location')
 assert.equal(switchNode().props.checked, false)
@@ -61,9 +80,14 @@ await waitFor(() => refreshes === 1, 'write settings persisted and reloaded')
 assert.match(confirmations[0], /skills.*approval/i)
 assert.equal(confirmations.length, 1)
 assert.equal(switchNode().props.checked, true)
+const settingsAfterSave = await ctx.rest('/settings')
+assert.deepEqual(settingsAfterSave.root_keys, ['docs', 'a'.repeat(40), 'a'.repeat(40) + '-2'])
+assert.equal(settingsAfterSave.settings.roots[2].key, 'a'.repeat(40) + '-2')
+assert.equal(settingsAfterSave.settings.roots[2].extra, 'kept')
+assert.equal(nodes(render()).filter(n => n.props?.role === 'switch').length, 3)
 opened = await open()
 assert.equal(opened.editable, true)
-assert.equal((await save('saved through route\n', opened.sha256)).ok, true)
+await saveWithEditor()
 opened = await open()
 assert.equal(opened.text, 'saved through route\n')
 switchNode().props.onChange({ target: { checked: false } })
@@ -76,3 +100,11 @@ const denied = await save('must not overwrite\n', opened.sha256)
 assert.equal(denied.ok, false)
 assert.equal(denied.status, 403)
 assert.equal((await open()).text, 'saved through route\n')
+const thirdSwitch = () => nodes(render()).filter(n => n.props?.role === 'switch')[2]
+thirdSwitch().props.onChange({ target: { checked: true } })
+await waitFor(() => refreshes === 3, 'long duplicate location edited and reloaded')
+const reloaded = await ctx.rest('/settings')
+assert.equal(reloaded.root_keys[2], 'a'.repeat(40) + '-2')
+assert.equal(reloaded.settings.roots[2].mode, 'write')
+assert.equal(reloaded.settings.roots[2].extra, 'kept')
+assert.equal(thirdSwitch().props.checked, true)
