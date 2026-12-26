@@ -92,6 +92,17 @@ test('the page wires collapse and split controls to the layout helpers', async (
   assert.match(src, /'aria-orientation': vertical \? 'vertical' : 'horizontal'/)
 })
 
+test('layout preferences and viewer divider are available in page and settings', async () => {
+  const src = await read('../desktop/plugin.src.js')
+  assert.match(src, /ctx\.storage\.get\('layout:browsers'\)/)
+  assert.match(src, /ctx\.storage\.get\('layout:viewer'\)/)
+  assert.match(src, /ctx\.storage\.set\('viewer-share', next\)/)
+  assert.match(src, /setViewerShare\(0\.46\)/)
+  assert.match(src, /vertical: horizontal, fixed: !canResize/)
+  assert.match(src, /vertical: layout\.viewer !== 'below', onDrag: resizeViewer/)
+  assert.equal((src.match(/jsx\(LayoutControls, \{ layout, update: updateLayout \}\)/g) || []).length, 2)
+})
+
 test('the built plugin carries the layout helpers and the Advanced Drive name', async () => {
   const built = await read('../desktop/plugin.js')
   assert.match(built, /function splitPanes/)
