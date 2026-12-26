@@ -21,7 +21,7 @@ import {
 import { renderAsync as renderDocx } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import { secureLinks } from './doclinks.mjs'
-import { editLocation, settingsDraft, settingsPatch, shouldActivate } from './settings.mjs'
+import { editLocation, settingsDraft, settingsPatch, shouldActivate, stabilizeLocations } from './settings.mjs'
 import { getDocument as getPdf } from 'pdfjs-dist/build/pdf.min.mjs'
 import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs'
 
@@ -1410,13 +1410,17 @@ function useDrives(ctx) {
 
 function LocationManager({ ctx, onChange }) {
   const [roots, setRoots] = useState(null)
+  const [rawRoots, setRawRoots] = useState(null)
   const [locked, setLocked] = useState(false)
   const [editor, setEditor] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const load = useCallback(async () => {
     const data = okOrThrow(await ctx.rest('/settings'))
-    setRoots(Array.isArray(data.settings?.roots) ? data.settings.roots : [])
+    const raw = Array.isArray(data.settings?.roots) ? data.settings.roots : []
+    const stable = stabilizeLocations(raw, data.root_keys || [])
+    setRawRoots(raw)
+    setRoots(stable)
     setLocked(data.shared_readonly === true)
     $settings.set(data.settings)
   }, [ctx])
@@ -1424,7 +1428,7 @@ function LocationManager({ ctx, onChange }) {
   const persist = async next => {
     setBusy(true); setError('')
     try {
-      await post(ctx, '/settings', { settings: { roots: next }, expected_roots: roots })
+      await post(ctx, '/settings', { settings: { roots: next }, expected_roots: rawRoots })
       await load()
       if (onChange) await onChange()
       return true

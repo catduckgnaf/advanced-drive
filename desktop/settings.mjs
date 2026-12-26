@@ -31,6 +31,24 @@ export function settingsPatch(draft, sharedReadonly = false) {
   return patch
 }
 
+// Freeze derived identities before a reorder or label edit can change them.
+export function stabilizeLocations(roots, keys) {
+  if (roots.length !== keys.length || keys.some(k => typeof k !== 'string' || !k))
+    throw new Error('Some locations are invalid. Correct the configuration before editing locations here.')
+  return roots.map((root, i) => {
+    const item = typeof root === 'string' ? { path: root } : { ...root }
+    if (item.key) {
+      const slug = String(item.key).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'drive'
+      if (slug.slice(0, 40) !== keys[i])
+        throw new Error('Some location keys are ambiguous. Correct the configuration before editing locations here.')
+    } else {
+      if (keys[i].length > 40) throw new Error('A generated location key is too long to preserve safely. Correct the configuration before editing locations here.')
+      item.key = keys[i]
+    }
+    return item
+  })
+}
+
 // Update only fields exposed by the editor, retaining all other configuration.
 export function editLocation(original, changes, platform) {
   const result = typeof original === 'string'
