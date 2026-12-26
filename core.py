@@ -361,6 +361,43 @@ def _holds_hermes_home(root: Root) -> bool:
     return any(_inside(real, Path(os.path.realpath(h))) for h in homes)
 
 
+def location_suggestions() -> dict:
+    """Offer existing Hermes profile folders without changing configuration.
+
+    The active home is context-scoped. Other homes come from Hermes' profile
+    resolver, not a guessed profiles directory. Every candidate goes through
+    the ordinary location guard, including after symlinks are resolved.
+    """
+    from hermes_constants import get_skills_dir
+    from hermes_cli.profiles import current_profile_name, get_profile_dir, list_profiles
+
+    active_home = profile_home()
+    active_name = current_profile_name(default="active") or "active"
+    homes = [(active_name, active_home, Path(get_skills_dir()))]
+    try:
+        for profile in list_profiles(lazy_skill_count=True):
+            home = Path(get_profile_dir(profile.name))
+            if home.resolve() != active_home.resolve():
+                homes.append((profile.name, home, home / "skills"))
+    except (OSError, ValueError, TypeError, ImportError):
+        logger.warning("advanced-drive: could not enumerate other Hermes profiles", exc_info=True)
+
+    suggestions = []
+    seen = set()
+    for name, home, skills in homes:
+        for kind, path in (("Skills", skills), ("Memories", home / "memories")):
+            item = {"label": f"{name} {kind}", "path": str(path), "type": "files", "mode": "read"}
+            try:
+                check_location(item)
+                real = path.resolve(strict=True)
+            except (DriveError, OSError, RuntimeError):
+                continue
+            if real not in seen:
+                seen.add(real)
+                suggestions.append(item)
+    return {"suggestions": suggestions}
+
+
 def check_location(item: Any) -> dict:
     """Check a proposed location using the same home guard as drive access."""
     if not isinstance(item, dict) or _kind(item.get("type")) is None:
