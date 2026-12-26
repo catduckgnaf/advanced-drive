@@ -1,122 +1,156 @@
-"""Render assets/screenshot.png: the Drive page in Hermes Desktop with sample data (no real drives), headless Edge.
+"""Render assets/screenshot.png: the shipped page (desktop/plugin.js) with sample data, in headless Chromium.
 
-Usage: python tools/make_screenshot.py
+The page is the real bundle. Around it are stand-ins: a small copy of the plugin SDK, a plain sidebar and a
+backend that answers from the sample data below, so no real drive is read.
+
+Usage: python tools/make_screenshot.py   (needs npm and Chromium; set CHROMIUM to its path if it is not found)
 """
-import os, pathlib, subprocess, tempfile
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-EDGE = os.environ.get("EDGE", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 W, H = 1600, 860
+PACKAGES = ["esbuild@0.28.2", "react@18.3.1", "react-dom@18.3.1"]
 
-DRIVES = [("Google Drive", "/srv/google-drive", True, "ok", "write"), ("Garden", "/srv/notes/Garden", True, "ok", "vault · read"),
-          ("Hermes config", "/srv/hermes/profiles/work", True, "ok", "config · write"),
-          ("Backups", "/srv/backups", False, "missing", "read")]
-TOP = [("d", "Clients", "", ""), ("d", "Photos", "", ""), ("d", "Taxes", "", ""),
-       ("f", "Lease final.pdf", "2.4 MB", "2 hr. ago"), ("f", "Budget 2026.xlsx", "88 KB", "yesterday"),
-       ("f", "Notes.md", "4 KB", "12/02/2026")]
-BOTTOM = [("d", "beds", "", ""), ("d", "plants", "", ""), ("f", "index.md", "1 KB", "3 days ago"),
-          ("f", "Seed order.md", "2 KB", "12/01/2026")]
 CONFIG = """# work profile
 model:
   default: sample-model
-  api_key: <span class=hid>__hidden_1__</span>
-  max_tokens: <span class=ed>8192</span>
+  api_key: __hidden_1__
+  max_tokens: 8192
 telegram:
-  bot_token: <span class=hid>__hidden_2__</span>
+  bot_token: __hidden_2__
   allowed_users: [1001]
 plugins:
   entries:
     advanced-drive:
       settings:
         roots:
-          - {label: Google Drive, path: /srv/google-drive, mode: write}
-          - {label: Garden, type: vault, path: /srv/notes/Garden}
-          - {type: hermes-config, mode: write}
-        trash_days: 30"""
+          - label: Google Drive
+            path: /srv/google-drive
+            mode: write
+          - label: Garden
+            type: vault
+            path: /srv/notes/Garden
+          - type: hermes-config
+            mode: write
+        viewer_appearance: theme
+        trash_days: 30
+"""
+DAY = 86400
+SAMPLE = {
+    "roots": [
+        {"key": "google-drive", "label": "Google Drive", "root": "/srv/google-drive", "type": "files", "mode": "write", "writable": True},
+        {"key": "garden", "label": "Garden", "root": "/srv/notes/Garden", "type": "vault", "mode": "read", "writable": False},
+        {"key": "hermes-config", "label": "Hermes config", "root": "/srv/hermes/profiles/work", "type": "hermes-config",
+         "mode": "write", "writable": True},
+        {"key": "backups", "label": "Backups", "root": "/srv/backups", "type": "files", "mode": "read", "writable": False},
+    ],
+    "missing": ["backups"],
+    # name, size (None = folder), age in seconds
+    "lists": {
+        "google-drive": [["Clients", None, DAY], ["Photos", None, 9 * DAY], ["Taxes", None, 30 * DAY],
+                         ["Budget 2026.xlsx", 90112, DAY], ["Lease final.pdf", 2516582, 7200], ["Notes.md", 4096, 5 * DAY]],
+        "garden": [["beds", None, 2 * DAY], ["plants", None, 3 * DAY], ["index.md", 1024, 3 * DAY],
+                   ["Seed order.md", 2048, 6 * DAY]],
+        "hermes-config": [["cron", None, DAY], ["plugins", None, DAY], ["config.yaml", 612, 3600], ["SOUL.md", 2300, 8 * DAY]],
+    },
+    "text": CONFIG,
+}
+
+SDK = """
+import * as React from 'react'
+export const atom = v => { const subs = new Set(); return { get: () => v, set: n => { v = n; subs.forEach(f => f(n)) },
+  subscribe: f => { subs.add(f); return () => subs.delete(f) } } }
+export const useValue = s => React.useSyncExternalStore(s.subscribe, s.get)
+export const Button = ({ variant, size, ...p }) => React.createElement('button', { ...p, className: 'btn', 'data-variant': variant })
+export const EmptyState = ({ title }) => React.createElement('div', null, title)
+export const GlyphSpinner = () => React.createElement('span', null, '...')
+export const useTheme = () => ({ resolvedMode: 'dark', theme: { colors: { background: '#0d0d10', foreground: '#e8e6ef',
+  mutedForeground: '#8d8b98', primary: '#d9a441', border: '#26262d' } } })
+export const host = { notify() {}, navigate() {}, state: { focusedStoredSessionId: atom(null) }, composer: {} }
+export const PALETTE_AREA = 'palette', ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA = 'nav'
+export const relativeTime = t => { const h = Math.round((Date.now() - (t > 1e12 ? t : t * 1000)) / 36e5)
+  return h < 24 ? `${h} hr. ago` : h < 48 ? 'yesterday' : `${Math.round(h / 24)} days ago` }
+"""
+
+MAIN = """
+import { createRoot } from 'react-dom/client'
+import plugin from './plugin.js'
+import sample from './sample.json'
+const store = { shown: ['google-drive', 'garden', 'hermes-config'] }
+let page
+const ctx = {
+  storage: { get: (k, d) => (k in store ? store[k] : d), set: (k, v) => { store[k] = v } },
+  addEventListener: () => () => {}, onDispose() {}, os: {}, registerSettingsPage() {},
+  registerMany: list => { for (const r of list) if (r.id === 'page') page = r; return () => {} },
+  rest: async path => {
+    const url = new URL(path, 'http://sample'), root = url.searchParams.get('root')
+    const drive = sample.roots.find(r => r.key === root)
+    switch (url.pathname) {
+      case '/roots': return { roots: sample.roots, trash_days: 30 }
+      case '/root': return { exists: !sample.missing.includes(root) }
+      case '/settings': return { settings: { roots: sample.roots }, root_keys: sample.roots.map(r => r.key) }
+      case '/locations/suggestions': return { suggestions: [] }
+      case '/list': return { root, path: '', abs: drive.root, entries: sample.lists[root].map(([name, size, age]) =>
+        ({ name, dir: size === null, size: size ?? undefined, mtime: Date.now() / 1000 - age })) }
+      case '/text': return { text: sample.text, sha256: 'x', editable: true, hidden: 2, size: 612 }
+      default: return {}
+    }
+  }
+}
+plugin.register(ctx)
+createRoot(document.getElementById('root')).render(page.render())
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const row = name => [...document.querySelectorAll('.adr-row')].find(r => r.querySelector('.adr-name')?.textContent === name)
+;(async () => {
+  while (!row('config.yaml') || !row('Lease final.pdf')) await sleep(20)
+  row('config.yaml').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  row('Lease final.pdf').click()
+})()
+"""
+
+HTML = """<!doctype html><meta charset="utf-8"><style>
+:root{--ui-text-primary:#e8e6ef;--ui-text-secondary:#c9c7d3;--ui-text-tertiary:#9a98a6;--ui-text-quaternary:#77757f;
+--ui-bg-primary:#0d0d10;--ui-bg-secondary:#17171c;--ui-bg-tertiary:#1f1f26;--ui-stroke-secondary:#2a2a32;--ui-accent:#d9a441}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#0d0d10;color:#e8e6ef;font-family:'Segoe UI','Noto Sans',Cantarell,sans-serif;font-size:13px}
+body{display:flex}#root{flex:1;min-width:0;height:100%}
+nav{width:166px;flex-shrink:0;border-right:1px solid #2a2a32;padding:20px 8px}
+nav b{display:block;font-size:18px;padding:0 8px 18px}nav span{display:block;padding:8px;font-size:14px;color:#c9c7d3}
+nav span.on{background:#1f1f26;border-radius:8px;color:#fff;font-weight:600}
+.btn{font:inherit;font-size:12px;padding:3px 9px;border:1px solid transparent;border-radius:6px;background:transparent;color:#c9c7d3}
+.btn[data-variant=outline]{border-color:#3a3a44}
+</style><nav><b>Hermes Agent</b><span>Chats</span><span>Agents</span><span>Library</span><span>Routines</span>
+<span class="on">Advanced Drive</span></nav><div id="root"></div><script src="bundle.js"></script>
+"""
 
 
-def rows(items, sel=None):
-    out = ['<div class="row head"><span></span><span>Name</span><span class="n">Size</span><span class="n">Modified</span></div>']
-    for kind, name, size, when in items:
-        ico = {"d": "&#9656;", "f": "&middot;", "l": "&#8618;"}[kind]
-        cls = "row" + (" sel" if name == sel else "") + (" dim" if kind == "l" else "")
-        out.append(f'<div class="{cls}"><span class="i {kind}">{ico}</span><span>{name}</span>'
-                   f'<span class="n">{size}</span><span class="n">{when}</span></div>')
-    return "".join(out)
+def main() -> None:
+    chromium = os.environ.get("CHROMIUM") or next(
+        filter(None, map(shutil.which, ("chromium", "chromium-browser", "google-chrome"))), None)
+    if not chromium:
+        raise SystemExit("Chromium not found; set CHROMIUM to its path")
+    dest = REPO / "assets" / "screenshot.png"
+    with tempfile.TemporaryDirectory(prefix="shot-", ignore_cleanup_errors=True) as tmp:
+        work = pathlib.Path(tmp)
+        for name, text in {"sdk.js": SDK, "main.js": MAIN, "index.html": HTML, "sample.json": json.dumps(SAMPLE),
+                           "package.json": '{"private": true}'}.items():
+            (work / name).write_text(text, encoding="utf-8")
+        shutil.copy(REPO / "desktop" / "plugin.js", work / "plugin.js")
+        subprocess.run(["npm", "install", "--no-audit", "--no-fund", "--silent", *PACKAGES], cwd=work, check=True, timeout=300)
+        subprocess.run([str(work / "node_modules" / ".bin" / "esbuild"), "main.js", "--bundle", "--format=iife",
+                        "--outfile=bundle.js", "--alias:@hermes/plugin-sdk=./sdk.js", "--log-level=warning",
+                        '--define:process.env.NODE_ENV="production"'], cwd=work, check=True, timeout=120)
+        subprocess.run([chromium, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
+                        f"--user-data-dir={work / 'profile'}", "--virtual-time-budget=8000", f"--screenshot={dest}",
+                        f"--window-size={W},{H}", (work / "index.html").as_uri()],
+                       check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(dest)
 
 
-rail = "".join(
-    f'<div class="drv{" on" if on else ""}"><span class="cb">{"&#10003;" if on else ""}</span><div>'
-    f'<div class="lb"><span class="dot {st}"></span>{label}<span class="md{" w" if "write" in mode else ""}">{mode}</span></div>'
-    f'<div class="pt">{path}</div></div></div>'
-    for label, path, on, st, mode in DRIVES)
-
-HTML = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-*{{box-sizing:border-box;margin:0;padding:0}}
-body{{width:{W}px;height:{H}px;background:#0d0d10;color:#e8e6ef;font-family:'Segoe UI Variable Text','Segoe UI',sans-serif;font-size:13.5px;display:flex}}
-.side{{width:166px;border-right:1px solid #1e1e24;padding:22px 0 0 0}}
-.brand{{font-family:Bahnschrift,'Segoe UI';font-weight:600;font-stretch:condensed;font-size:21px;padding:0 0 22px 10px}}
-.nav div{{padding:9px 10px;font-size:15px;color:#d9d7e0}}
-.nav hr{{border:0;border-top:1px solid #26262d;margin:10px 20px 10px 0}}
-.nav .on{{background:#1c1c22;border-radius:8px;margin-right:12px;color:#fff;font-weight:600}}
-.rail{{width:232px;border-right:1px solid #1e1e24;display:flex;flex-direction:column}}
-.rail h2{{font-size:15px;padding:16px 14px 8px}}
-.drv{{display:flex;gap:8px;padding:7px 8px;margin:0 8px;border-radius:7px}}
-.drv.on{{background:#17171c}}
-.cb{{width:14px;height:14px;margin-top:2px;border-radius:4px;border:1px solid #44444e;font-size:10px;display:flex;align-items:center;justify-content:center}}
-.on .cb{{background:#d9a441;border-color:#d9a441;color:#0d0d10}}
-.lb{{font-weight:600;display:flex;align-items:center;gap:6px}}
-.pt{{font-size:11px;color:#8d8b98;margin-top:2px}}
-.dot{{width:6px;height:6px;border-radius:50%}}.dot.ok{{background:#3fa66a}}.dot.missing{{background:#d9534f}}
-.foot{{margin-top:auto;border-top:1px solid #1e1e24;padding:10px 14px 14px;font-size:11px;color:#77757f}}
-.main{{flex:1;display:flex;flex-direction:column}}
-.sec{{display:flex;flex-direction:column;overflow:hidden}}
-.sh{{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid #1e1e24}}
-.cr{{flex:1;font-size:12.5px;color:#a9a7b4}}.cr b{{color:#fff}}
-.flt{{width:150px;border:1px solid #2a2a32;border-radius:6px;padding:3px 8px;font-size:12px;color:#77757f}}
-.tg{{color:#77757f;font-size:12px}}
-.row{{display:grid;grid-template-columns:18px 1fr 84px 110px;gap:8px;padding:4px 14px}}
-.row.head{{color:#77757f;font-size:11px;padding-top:6px}}
-.row.sel{{background:#1c1c22;box-shadow:inset 2px 0 0 #d9a441}}
-.row.dim{{opacity:.5}}
-.i{{text-align:center;color:#77757f}}.i.d{{color:#d9a441}}
-.n{{text-align:right;color:#9a98a6;font-size:11.5px}}
-.sel-bar{{display:flex;align-items:center;gap:6px;border-top:1px solid #1e1e24;padding:6px 14px;font-size:12.5px}}
-.sp{{flex:1;color:#8d8b98;font-family:Consolas,monospace;font-size:11.5px}}
-.b{{padding:3px 9px;color:#c9c7d3;font-weight:600}}.b.o{{border:1px solid #34343d;border-radius:5px;color:#fff}}
-.dv{{height:7px;display:flex;align-items:center}}.dv div{{height:1px;width:100%;background:#26262d}}
-.md{{white-space:nowrap;font-size:10px;font-weight:500;padding:0 5px;border-radius:4px;border:1px solid #34343d;color:#8d8b98}}.md.w{{color:#d9a441;border-color:#d9a441}}
-.tl{{font-size:11.5px;color:#c9c7d3;padding:2px 6px}}
-.work{{flex:1;display:flex;min-width:0}}
-.prev{{width:560px;border-left:1px solid #1e1e24;display:flex;flex-direction:column}}
-.ph{{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid #1e1e24}}.ph strong{{flex:1;font-size:12.5px}}
-.bn{{padding:6px 14px;font-size:12px;color:#a9a7b4;background:#17171c;border-bottom:1px solid #1e1e24}}
-.code{{margin:0;padding:12px 14px;font:12.5px/1.6 Consolas,monospace;white-space:pre;color:#d9d7e0}}
-.code .hid{{color:#d9a441}}.code .ed{{background:#23301f;color:#bfe3a8;border-radius:3px;padding:0 2px}}
-</style></head><body>
-<div class="side"><div class="brand">Hermes Agent</div><div class="nav">
-<div>Chats</div><div>Agents</div><div>Connections</div><div>Hermes Market</div><div>Library</div><div>Routines</div><hr>
-<div>Kanban</div><div>Advanced Inbox 2</div><div>GitHub 5</div><div class="on">Drive</div></div></div>
-<div class="rail"><h2>Drives</h2>{rail}<div class="foot">Show all drives</div></div>
-<div class="main"><div class="work"><div style="flex:1;display:flex;flex-direction:column;min-width:0">
- <div class="sec" style="flex:1.1 1 0"><div class="sh"><div class="cr"><b>Google Drive</b> / Clients / 2026</div><span class="md w">write</span><span class="tl">+ File</span><span class="tl">+ Folder</span><span class="tl">Upload</span><span class="tl">Trash</span><span class="flt">Filter</span><span class="tg">.*</span><span class="tg">&#8635;</span></div>
-  <div style="flex:1">{rows(TOP, "Lease final.pdf")}</div>
-  <div class="sel-bar"><span class="sp">/srv/google-drive/Clients/2026/Lease final.pdf</span><span class="b">Open on this computer</span><span class="b o">Insert in chat</span><span class="b">Rename</span><span class="b">Delete</span></div></div>
- <div class="dv"><div></div></div>
- <div class="sec" style="flex:.9 1 0"><div class="sh"><div class="cr"><b>Garden</b></div><span class="md">vault · read</span><span class="flt">Filter or search</span><span class="tg">.*</span><span class="tg">&#8635;</span></div>
-  <div>{rows(BOTTOM)}</div></div>
- <div class="dv"><div></div></div>
- <div class="sec"><div class="sh"><div class="cr">&#9656; <b>Hermes config</b></div><span class="md w">config · write</span></div></div></div>
- <div class="prev"><div class="ph"><strong>config.yaml</strong><span class="b o">Save</span><span class="b">Done</span><span class="b">Close</span></div>
-  <div class="bn">2 secret values are hidden as __hidden_N__. Leave a placeholder as it is to keep its value, or type a new value to replace it.</div>
-  <pre class="code">{CONFIG}</pre></div>
-</div></div></body></html>"""
-
-html = pathlib.Path(tempfile.mkdtemp(prefix="shot-")) / "page.html"
-html.write_text(HTML, encoding="utf-8")
-dest = REPO / "assets" / "screenshot.png"
-dest.parent.mkdir(exist_ok=True)
-subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
-                f"--screenshot={dest}", f"--window-size={W},{H}", html.as_uri()], check=True,
-               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-print(dest)
+if __name__ == "__main__":
+    main()

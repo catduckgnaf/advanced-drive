@@ -1,18 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- Files stay readable whatever the Hermes theme is. Pick the viewer's appearance (Match Hermes theme, Light, Dark or Hermes default colors) in the viewer header or settings. Every look has an opaque page; Light shows Word files as written, and the others keep their text, table shading and highlights readable.
-- Change text size from the viewer header (with a default in settings), zoom and invert PDFs, and size the file list separately.
-- Show a file's size, when known, in the viewer header and the selection bar; narrow drive panes keep the Size column.
-- Fix closing or switching away from a PDF preview taking down the whole page (`doc.destroy is not a function`). Closing also works while the file is still loading, and stops a page that is being drawn.
-- Choose stacked or side-by-side browsers and a viewer beside or below them from the Drive page or settings. Drag dividers to resize and double-click to reset; choices and sizes are remembered on this desktop.
-- Filter the current folder or search separately: file drives search names recursively, while vaults search note names and text. Incomplete searches are marked, and stale responses are discarded.
-- Manage locations from the Drive page and settings, including read/write confirmation and gateway path checks.
+The visible name is now **Advanced Drive**. The plugin ID, route and settings keys do not change, and the repository moved to `catduckgnaf/advanced-drive`.
 
-- Rename the visible page and plugin to Advanced Drive without changing its ID or route.
-- Configure profile settings in the plugin settings page. Shared drive settings remain read-only in named profiles.
-- Optionally open files or folders with one click. Both options default to off; item icons and right-click still select without opening.
+**New: the page can change this plugin's settings.** Until now it only read them.
+
+- **Manage locations** from the page or its settings: add, edit, reorder and remove drives, with the folder checked on the gateway. New drives are read-only; Read/write asks first. Removing a drive never touches its files.
+- **Suggested locations:** the Skills, Memories and `SOUL.md` of your Hermes profiles, added read-only and only when you click. The new `hermes-soul` drive type shows that one file and nothing else in the profile's home.
+- **Settings page** for the entry limit, trash retention, generated files, shared settings and single-click opening. Shared drive settings stay read-only in named profiles.
+- Settings are saved through Hermes' public config functions only, and a drive list that changed meanwhile is not overwritten.
+
+**Browsing and reading**
+
+- Stack drives or put them side by side, and open files beside or below them. Dividers drag, double-click resets, and choices and sizes are remembered.
+- Search is separate from the folder filter: file names in the open folder and below on files drives, note names and text on vaults. Incomplete searches say so.
+- Files stay readable whatever the Hermes theme is. Pick Match Hermes theme, Light, Dark or Hermes default colors in the viewer or settings. Light shows Word files as written; the others keep text, table shading and highlights readable.
+- Change the text size in the viewer, zoom and invert PDFs, and size the file list separately.
+- File sizes show in the viewer and the selection bar; narrow panes keep the Size column.
+- Optionally open files or folders with one click (off by default). Item icons and right-click still select without opening.
+
+**Fixed**
+
+- Closing or switching away from a PDF took down the whole page (`doc.destroy is not a function`). Closing also works while the file is still loading.
 
 ## 0.2.4
 
@@ -29,10 +39,10 @@
 
 ## 0.2.2
 
-- **Read and write** ([#7](https://github.com/catduckgnaf/hermes-drive-pane/issues/7)). Each drive gets `mode: read | write`; drives without one stay read-only, and the backend refuses every write to them. Write drives get new file and folder, rename, move, copy, upload (button or drop), in-place text editing and delete to a per-drive trash with restore (`trash_days`, default 30). Writes are atomic (temp file, fsync, rename), never overwrite a name, never pass through a symlink or into another filesystem, and a save is refused with a diff when the file changed since it was opened.
+- **Read and write** ([#7](https://github.com/catduckgnaf/advanced-drive/issues/7)). Each drive gets `mode: read | write`; drives without one stay read-only, and the backend refuses every write to them. Write drives get new file and folder, rename, move, copy, upload (button or drop), in-place text editing and delete to a per-drive trash with restore (`trash_days`, default 30). Writes are atomic (temp file, fsync, rename), never overwrite a name, never pass through a symlink or into another filesystem, and a save is refused with a diff when the file changed since it was opened.
 - **Vault drives** (`type: vault`) replace Advanced Vault: Obsidian notes render with properties, wikilinks, embeds, backlinks, search and Open in Obsidian. The reader is ported from Advanced Vault and its tests run against it here.
 - **Hermes config drive** (`type: hermes-config`): the active profile's YAML and JSON files, never `.env`, `auth.json` or credential files. Secrets show as `__hidden_N__` and keep their value when left alone; saves show a diff and are refused when they do not parse; `SOUL.md` and a profile's fleet-policy copy open read-only. Never calls `save_config()`.
-- **PDF preview** ([#4](https://github.com/catduckgnaf/hermes-drive-pane/issues/4)): PDFs are drawn with bundled pdf.js instead of a sandboxed frame, which showed a blank page. A PDF that cannot be drawn offers the original on this computer (or its path).
+- **PDF preview** ([#4](https://github.com/catduckgnaf/advanced-drive/issues/4)): PDFs are drawn with bundled pdf.js instead of a sandboxed frame, which showed a blank page. A PDF that cannot be drawn offers the original on this computer (or its path).
 - Text files (Markdown, YAML, JSON, plain text) open in the viewer.
 
 - **Named Drive.** The visible name is now **Drive** (page title, empty states, settings page, plugin label). The plugin ID stays `advanced-drive`, so the route, backend URL and `plugins.entries.advanced-drive` settings do not change.
