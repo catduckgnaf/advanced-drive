@@ -571,7 +571,24 @@ def root_status(key: str) -> dict:
 SEARCH_MAX_RESULTS = 200
 SEARCH_MAX_ENTRIES = 10000
 SEARCH_MAX_DEPTH = 20
+SEARCH_MAX_START_DEPTH = 256
 SEARCH_MAX_SECONDS = 2.0
+
+
+def _search_mount_id(fd: int) -> int:
+    """Linux mount identity of an open descriptor, including bind mounts.
+
+    Fail closed if procfs or its mnt_id field is unavailable. Mount IDs are
+    compared only while the root and candidate descriptors remain open.
+    """
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii", errors="replace") as info:
+        for line in info:
+            if line.startswith("mnt_id:"):
+                value = line.partition(":")[2].strip()
+                if value.isascii() and value.isdecimal():
+                    return int(value)
+                break
+    raise OSError("mount identity unavailable")
 
 
 def search_filenames(key: str, query: str = "", path: str = "") -> dict:
@@ -587,7 +604,8 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
         raise DriveError(400, "search query too long")
     path = clean_rel(path)
     start = path.split("/") if path else []
-    if len(start) > SEARCH_MAX_DEPTH:
+    # Bound path resolution independently from recursion below the open folder.
+    if len(start) > SEARCH_MAX_START_DEPTH:
         raise DriveError(400, "search start path too deep")
     if start and start[0] == TRASH:
         raise DriveError(404, "not found")
@@ -595,8 +613,10 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
         if not configdrive._name_ok(name) or not _shown(root, "/".join(start[:i]), name, True):
             raise DriveError(404, "not found")
     result = {"root": root.key, "query": query, "entries": [], "partial": False}
-    if not fsops.CAN_WRITE or os.scandir not in os.supports_fd:
-        raise DriveError(501, "filename search needs POSIX directory APIs")
+    import sys
+    if (not fsops.CAN_WRITE or os.scandir not in os.supports_fd
+            or sys.platform != "linux" or not hasattr(os, "O_PATH")):
+        raise DriveError(501, "filename search needs Linux directory and mount APIs")
     if time.monotonic() >= deadline:
         result["partial"] = True
         return result
@@ -604,6 +624,10 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
     # Pin the root before validating it again. Never reopen its pathname during
     # traversal: it may be replaced with a symlink after the initial guard.
     with fsops.Folder(root, []) as pinned:
+        try:
+            root_mount = _search_mount_id(pinned.fd)
+        except (OSError, ValueError, UnicodeError):
+            raise DriveError(503, "cannot validate the drive mount")
         if root.kind not in ("hermes-config", "hermes-soul"):
             fd_path = Path(f"/proc/self/fd/{pinned.fd}")
             try:
@@ -625,8 +649,8 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
                     nxt = os.open(name, fsops._DIR | fsops._NOFOLLOW, dir_fd=fd)
                     os.close(fd)
                     fd = nxt
-                    if os.fstat(fd).st_dev != pinned.dev:
-                        raise OSError("another filesystem is mounted on that path")
+                    if os.fstat(fd).st_dev != pinned.dev or _search_mount_id(fd) != root_mount:
+                        raise OSError("another filesystem or mount is on that path")
                 return fd
             except BaseException:
                 os.close(fd)
@@ -667,8 +691,18 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
                             if not configdrive._name_ok(name):
                                 continue
                             try:
-                                st = entry.stat(follow_symlinks=False)
+                                # O_PATH avoids opening file contents or triggering special
+                                # files; the descriptor pins the mount being checked.
+                                child_fd = os.open(name, os.O_PATH | fsops._NOFOLLOW, dir_fd=fd)
+                                try:
+                                    st = os.fstat(child_fd)
+                                    same_mount = _search_mount_id(child_fd) == root_mount
+                                finally:
+                                    os.close(child_fd)
                             except OSError:
+                                result["partial"] = True
+                                continue
+                            if not same_mount:
                                 result["partial"] = True
                                 continue
                             if stat_mod.S_ISLNK(st.st_mode):

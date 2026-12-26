@@ -93,6 +93,71 @@ test('focus does not overwrite an optimistic layout while its save is pending', 
   assert.equal(reads, 2)
 })
 
+test('a failed save reconciles after a queued update without losing it', async () => {
+  const hook = src.slice(src.indexOf('function useLayoutPreferences(ctx)'), src.indexOf('\nfunction LayoutControls', src.indexOf('function useLayoutPreferences(ctx)')))
+  let layout, error
+  const useState = initial => {
+    let value = typeof initial === 'function' ? initial() : initial
+    if (typeof value === 'object') layout = value
+    return [value, next => { value = typeof next === 'function' ? next(value) : next; if (typeof value === 'object') layout = value; else error = value }]
+  }
+  const settings = {}, saves = [], reads = []
+  const ctx = {
+    rest: () => { reads.push({ ...settings }); return Promise.resolve({ settings: { ...settings } }) },
+    addEventListener: () => () => {}
+  }
+  const post = (_ctx, _path, { settings: patch }) => new Promise((resolve, reject) => saves.push({ patch, resolve: () => { Object.assign(settings, patch); resolve({}) }, reject }))
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  const [, update] = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, post, x => x, {})(ctx)
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  await flush()
+  update('viewer', 'below')
+  update('browsers', 'side-by-side')
+  await flush()
+  saves[0].reject(new Error('offline'))
+  await flush()
+  assert.equal(saves.length, 2)
+  assert.deepEqual(saves[1].patch, { browser_layout: 'side-by-side' })
+  assert.deepEqual(layout, { viewer: 'below', browsers: 'side-by-side' })
+  assert.equal(reads.length, 1)
+  saves[1].resolve()
+  await flush()
+  assert.deepEqual(layout, { viewer: 'beside', browsers: 'side-by-side' })
+  assert.equal(reads.length, 2)
+  assert.match(error, /Could not save layout: offline/)
+})
+
+test('a new update during reconciliation invalidates the stale read', async () => {
+  const hook = src.slice(src.indexOf('function useLayoutPreferences(ctx)'), src.indexOf('\nfunction LayoutControls', src.indexOf('function useLayoutPreferences(ctx)')))
+  let layout
+  const useState = initial => {
+    let value = typeof initial === 'function' ? initial() : initial
+    if (typeof value === 'object') layout = value
+    return [value, next => { value = typeof next === 'function' ? next(value) : next; if (typeof value === 'object') layout = value }]
+  }
+  const reads = [], saves = []
+  const ctx = {
+    rest: () => new Promise(resolve => reads.push(resolve)),
+    addEventListener: () => () => {}
+  }
+  const post = (_ctx, _path, { settings }) => new Promise((resolve, reject) => saves.push({ settings, resolve, reject }))
+  const makeHook = new Function('useState', 'useRef', 'useEffect', 'layoutPreferences', 'layoutPatch', 'post', 'okOrThrow', 'window', `${hook}; return useLayoutPreferences`)
+  const [, update] = makeHook(useState, current => ({ current }), fn => fn(), layoutPreferences, layoutPatch, post, x => x, {})(ctx)
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  reads[0]({ settings: {} }); await flush()
+  update('viewer', 'below'); await flush()
+  saves[0].reject(new Error('offline')); await flush()
+  assert.equal(reads.length, 2)
+  update('browsers', 'side-by-side')
+  reads[1]({ settings: {} }); await flush()
+  assert.deepEqual(layout, { viewer: 'below', browsers: 'side-by-side' })
+  assert.equal(saves.length, 2)
+  saves[1].resolve({}); await flush()
+  assert.equal(reads.length, 3)
+  reads[2]({ settings: { browser_layout: 'side-by-side' } }); await flush()
+  assert.deepEqual(layout, { viewer: 'beside', browsers: 'side-by-side' })
+})
+
 test('filter and search are distinct labelled inputs', () => {
   assert.match(src, /placeholder: 'Filter', 'aria-label': `Filter/)
   assert.match(src, /placeholder: 'Search',[\s\S]*?'aria-label': `Search/)

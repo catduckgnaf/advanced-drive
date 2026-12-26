@@ -1546,6 +1546,7 @@ function useLayoutPreferences(ctx) {
   const version = useRef(0)
   const queue = useRef(Promise.resolve())
   const pending = useRef(0)
+  const needsReconcile = useRef(false)
   useEffect(() => {
     let active = true
     const load = () => {
@@ -1561,18 +1562,26 @@ function useLayoutPreferences(ctx) {
   }, [ctx])
   const update = (key, value) => {
     const patch = layoutPatch(key, value)
-    const at = ++version.current
+    ++version.current
     pending.current++
     setLayout(current => ({ ...current, [key]: value }))
     setError('')
     queue.current = queue.current.catch(() => {}).then(() => post(ctx, '/settings', { settings: patch }))
-      .catch(async e => {
+      .catch(e => {
+        needsReconcile.current = true
         setError(`Could not save layout: ${String(e?.message || e)}`)
+      }).finally(async () => {
+        pending.current--
+        if (pending.current || !needsReconcile.current) return
+        const at = version.current
         try {
           const data = okOrThrow(await ctx.rest('/settings'))
-          if (at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
+          if (!pending.current && at === version.current && data?.settings) {
+            setLayout(layoutPreferences(data.settings))
+            needsReconcile.current = false
+          }
         } catch { /* Keep the current controls and report the save error. */ }
-      }).finally(() => { pending.current-- })
+      })
   }
   return [layout, update, error]
 }

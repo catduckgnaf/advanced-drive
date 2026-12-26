@@ -146,12 +146,78 @@ def test_root_swap_before_open_rechecks_pinned_home(drive, tmp_path, monkeypatch
 
 
 def test_start_depth_is_bounded_before_open(drive, monkeypatch):
-    monkeypatch.setattr(core, "SEARCH_MAX_DEPTH", 2)
+    monkeypatch.setattr(core, "SEARCH_MAX_START_DEPTH", 2)
     from advanced_drive import fsops
     monkeypatch.setattr(fsops, "Folder", lambda *a, **kw: pytest.fail("opened root"))
     with pytest.raises(core.DriveError) as err:
         core.search_filenames("drive", "report", "a/b/c")
     assert err.value.status == 400
+
+
+def test_same_device_mount_is_excluded_from_search_and_start(drive, monkeypatch):
+    mounted = drive / "report-mounted"
+    mounted.mkdir()
+    (mounted / "report-leaked.txt").write_text("private")
+    mount_inode = mounted.stat().st_ino
+    mount_id = core._search_mount_id
+
+    def simulated_mount(fd):
+        value = mount_id(fd)
+        return value + 1 if os.fstat(fd).st_ino == mount_inode else value
+
+    monkeypatch.setattr(core, "_search_mount_id", simulated_mount)
+    out = core.search_filenames("drive", "report")
+    assert [e["path"] for e in out["entries"]] == ["Docs/nested/Report.TXT"]
+    assert out["partial"] is True
+    with pytest.raises(core.DriveError) as err:
+        core.search_filenames("drive", "report", "report-mounted")
+    assert err.value.status == 503
+
+
+def test_search_fails_closed_when_mount_identity_unavailable(drive, monkeypatch):
+    def unavailable(fd):
+        raise OSError("mount identity unavailable")
+
+    monkeypatch.setattr(core, "_search_mount_id", unavailable)
+    with pytest.raises(core.DriveError) as err:
+        core.search_filenames("drive", "report")
+    assert err.value.status == 503
+
+
+def test_search_skips_entries_when_mount_identity_unavailable(drive, monkeypatch):
+    original = core._search_mount_id
+    inode = (drive / "Docs").stat().st_ino
+
+    def unavailable_for_child(fd):
+        if os.fstat(fd).st_ino == inode:
+            raise OSError("mount identity unavailable")
+        return original(fd)
+
+    monkeypatch.setattr(core, "_search_mount_id", unavailable_for_child)
+    out = core.search_filenames("drive", "report")
+    assert out["entries"] == []
+    assert out["partial"] is True
+    with pytest.raises(core.DriveError) as err:
+        core.search_filenames("drive", "report", "Docs")
+    assert err.value.status == 503
+
+
+def test_search_unsupported_platform_fails_closed(drive, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(core.DriveError) as err:
+        core.search_filenames("drive", "report")
+    assert err.value.status == 501
+
+
+def test_mounted_file_is_not_returned(drive, monkeypatch):
+    mounted = drive / "report-mounted.txt"
+    mounted.write_text("private")
+    inode = mounted.stat().st_ino
+    mount_id = core._search_mount_id
+    monkeypatch.setattr(core, "_search_mount_id", lambda fd: mount_id(fd) + (os.fstat(fd).st_ino == inode))
+    out = core.search_filenames("drive", "report")
+    assert all(e["name"] != mounted.name for e in out["entries"])
+    assert out["partial"] is True
 
 
 def test_deadline_includes_root_lookup(drive, monkeypatch):
