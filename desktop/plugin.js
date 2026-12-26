@@ -100700,7 +100700,7 @@ function LocationManager({ ctx, onChange }) {
           type: "checkbox",
           role: "switch",
           checked: item.mode === "write",
-          disabled: busy || locked,
+          disabled: busy || locked || item.type === "hermes-soul",
           onChange: (e3) => {
             if (e3.target.checked && !confirmWrite(item)) return;
             const next = roots.slice();
@@ -100715,8 +100715,8 @@ function LocationManager({ ctx, onChange }) {
     editor && jsxs("form", { className: "adr-settings", onSubmit: save, children: [
       field("label", "Label"),
       field("path", "Folder path on the gateway host"),
-      jsxs("label", { children: ["Type", jsx("select", { value: editor.type, onChange: (e3) => update("type", e3.target.value), children: ["files", "vault", "hermes-config"].map((type) => jsx("option", { value: type, children: type }, type)) })] }),
-      jsxs("label", { children: [jsx("input", { type: "checkbox", checked: editor.mode === "write", onChange: (e3) => update("mode", e3.target.checked ? "write" : "read") }), " Read/write"] }),
+      jsxs("label", { children: ["Type", jsx("select", { value: editor.type, onChange: (e3) => update("type", e3.target.value), children: (editor.type === "hermes-soul" ? ["files", "vault", "hermes-config", "hermes-soul"] : ["files", "vault", "hermes-config"]).map((type) => jsx("option", { value: type, children: type }, type)) })] }),
+      jsxs("label", { children: [jsx("input", { type: "checkbox", checked: editor.mode === "write", disabled: editor.type === "hermes-soul", onChange: (e3) => update("mode", e3.target.checked ? "write" : "read") }), " Read/write"] }),
       field("localPath", "Path on this computer (optional)"),
       jsx(Button2, { type: "submit", size: "sm", disabled: busy, children: "Save location" }),
       jsx(Button2, { type: "button", size: "sm", disabled: busy, onClick: () => setEditor(null), children: "Cancel" })
