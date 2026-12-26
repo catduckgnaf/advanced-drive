@@ -2,6 +2,19 @@
 // Kept free of React and the Hermes SDK so tests/layout.test.mjs can import it directly; desktop/plugin.src.js
 // imports it and the build bundles it into desktop/plugin.js.
 
+export function layoutPreferences(settings = {}) {
+  return {
+    browsers: settings.browser_layout === 'side-by-side' ? 'side-by-side' : 'stacked',
+    viewer: settings.viewer_layout === 'below' ? 'below' : 'beside'
+  }
+}
+
+export function layoutPatch(key, value) {
+  if (key === 'browsers' && ['stacked', 'side-by-side'].includes(value)) return { browser_layout: value }
+  if (key === 'viewer' && ['beside', 'below'].includes(value)) return { viewer_layout: value }
+  throw new Error('Invalid layout preference')
+}
+
 export const MIN_SHARE = 0.08 // smallest fraction of a stack a section can be dragged to
 export const MIN_PANE = 0.2 // smallest fraction of the width either side of the split can be dragged to
 

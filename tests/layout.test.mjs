@@ -4,10 +4,18 @@ import test from 'node:test'
 // CI invokes this file explicitly; include the settings contract suite as well.
 import './settings-ui.test.mjs'
 import {
-  canResize, clampPaneShare, MIN_PANE, MIN_SHARE, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
+  canResize, clampPaneShare, layoutPatch, layoutPreferences, MIN_PANE, MIN_SHARE, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
 } from '../desktop/layout.mjs'
 
 const read = rel => readFile(new URL(rel, import.meta.url), 'utf8')
+
+test('layout settings default safely and encode valid choices', () => {
+  assert.deepEqual(layoutPreferences(), { browsers: 'stacked', viewer: 'beside' })
+  assert.deepEqual(layoutPreferences({ browser_layout: 'side-by-side', viewer_layout: 'below' }), { browsers: 'side-by-side', viewer: 'below' })
+  assert.deepEqual(layoutPatch('browsers', 'side-by-side'), { browser_layout: 'side-by-side' })
+  assert.deepEqual(layoutPatch('viewer', 'below'), { viewer_layout: 'below' })
+  assert.throws(() => layoutPatch('viewer', 'invalid'))
+})
 
 test('collapsing toggles a drive without touching the others or the input', () => {
   const before = ['a']
@@ -94,8 +102,9 @@ test('the page wires collapse and split controls to the layout helpers', async (
 
 test('layout preferences and viewer divider are available in page and settings', async () => {
   const src = await read('../desktop/plugin.src.js')
-  assert.match(src, /ctx\.storage\.get\('layout:browsers'\)/)
-  assert.match(src, /ctx\.storage\.get\('layout:viewer'\)/)
+  assert.doesNotMatch(src, /ctx\.storage\.(?:get|set)\('layout:/)
+  assert.match(src, /layoutPreferences\(data\.settings\)/)
+  assert.match(src, /post\(ctx, '\/settings', \{ settings: patch \}\)/)
   assert.match(src, /ctx\.storage\.set\('viewer-share', next\)/)
   assert.match(src, /setViewerShare\(0\.46\)/)
   assert.match(src, /vertical: horizontal, fixed: !canResize/)

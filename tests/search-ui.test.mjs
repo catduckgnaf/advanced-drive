@@ -5,19 +5,19 @@ import { readFile } from 'node:fs/promises'
 const src = await readFile(new URL('../desktop/plugin.src.js', import.meta.url), 'utf8')
 const body = src.slice(src.indexOf('  const search = async () => {'), src.indexOf('  const onKeyDown =', src.indexOf('  const search = async () => {'))
 
-function harness(isVault = false) {
+function harness(isVault = false, path = '') {
   const requests = [], states = [], searchId = { current: 0 }
   const get = (_ctx, path, params) => new Promise((resolve, reject) => requests.push({ path, params, resolve, reject }))
-  const create = new Function('searchText', 'isVault', 'searchId', 'setResults', 'setSel', 'get', 'ctx', 'drive', `${body}; return search`)
-  const search = q => create(q, isVault, searchId, v => states.push(v), () => {}, get, {}, { key: 'docs' })()
+  const create = new Function('searchText', 'isVault', 'searchId', 'setResults', 'setSel', 'get', 'ctx', 'drive', 'path', `${body}; return search`)
+  const search = q => create(q, isVault, searchId, v => states.push(v), () => {}, get, {}, { key: 'docs' }, path)()
   return { search, requests, states, searchId }
 }
 
 test('file and vault searches use their respective backend endpoints', async () => {
   for (const [vault, endpoint] of [[false, '/filenames'], [true, '/search']]) {
-    const h = harness(vault), pending = h.search('garden')
+    const h = harness(vault, 'notes/deep'), pending = h.search('garden')
     assert.equal(h.requests[0].path, endpoint)
-    assert.deepEqual(h.requests[0].params, { root: 'docs', q: 'garden' })
+    assert.deepEqual(h.requests[0].params, vault ? { root: 'docs', q: 'garden' } : { root: 'docs', q: 'garden', path: 'notes/deep' })
     h.requests[0].resolve({}); await pending
     assert.equal(h.states.at(-1).q, 'garden')
   }

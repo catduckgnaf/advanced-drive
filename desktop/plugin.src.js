@@ -15,7 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import {
-  canResize, clampPaneShare, evenWeights, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
+  canResize, clampPaneShare, evenWeights, layoutPatch, layoutPreferences, resizePair, sectionFlex, splitPanes, storedWeights, toggleKey
 } from './layout.mjs'
 // Document renderers, pinned in package.json and bundled into desktop/plugin.js by scripts/build-preview.mjs.
 import { renderAsync as renderDocx } from 'docx-preview'
@@ -1087,7 +1087,7 @@ function fileOps(ctx, drive, { onPreview, path, setSel }) {
 /** One drive's browser: breadcrumbs, filter, hidden toggle, a listing with size and date, a selection bar. The
  *  header folds the section away, and moves it to the other side of a split view. A write drive adds new file,
  *  new folder, upload (also by dropping files on the listing) and its trash, and rename, move, copy, edit and
- *  delete on each item. Search spans the drive; filter only narrows the current folder. */
+ *  delete on each item. Filename search spans the current folder; vault search spans the drive. Filter only narrows the current folder. */
 function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide }) {
   const pathKey = `path:${drive.key}`
   const [path, setPath] = useState(() => ctx.storage.get(pathKey) || '')
@@ -1191,7 +1191,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     setSel(null)
     setResults({ q, loading: true })
     try {
-      const data = await get(ctx, isVault ? '/search' : '/filenames', { root: drive.key, q })
+      const data = await get(ctx, isVault ? '/search' : '/filenames', isVault ? { root: drive.key, q } : { root: drive.key, q, path })
       if (id === searchId.current) setResults({ q, data })
     } catch (e) {
       if (id === searchId.current) setResults({ q, error: String(e?.message || e) })
@@ -1535,14 +1535,37 @@ function LocationManager({ ctx, onChange }) {
 }
 
 function useLayoutPreferences(ctx) {
-  const read = () => ({
-    browsers: ctx.storage.get('layout:browsers') === 'side-by-side' ? 'side-by-side' : 'stacked',
-    viewer: ctx.storage.get('layout:viewer') === 'below' ? 'below' : 'beside'
-  })
-  const [layout, setLayout] = useState(read)
-  useEffect(() => ctx.addEventListener(window, 'focus', () => setLayout(read())), [ctx])
-  const update = (key, value) => { ctx.storage.set(`layout:${key}`, value); setLayout(current => ({ ...current, [key]: value })) }
-  return [layout, update]
+  const [layout, setLayout] = useState(() => layoutPreferences())
+  const [error, setError] = useState('')
+  const version = useRef(0)
+  const queue = useRef(Promise.resolve())
+  useEffect(() => {
+    let active = true
+    const load = () => {
+      const at = version.current
+      void ctx.rest('/settings').then(okOrThrow).then(data => {
+        if (active && at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
+      }).catch(e => { if (active) setError(String(e?.message || e)) })
+    }
+    load()
+    const dispose = ctx.addEventListener(window, 'focus', load)
+    return () => { active = false; dispose() }
+  }, [ctx])
+  const update = (key, value) => {
+    const patch = layoutPatch(key, value)
+    const at = ++version.current
+    setLayout(current => ({ ...current, [key]: value }))
+    setError('')
+    queue.current = queue.current.catch(() => {}).then(() => post(ctx, '/settings', { settings: patch }))
+      .catch(async e => {
+        setError(`Could not save layout: ${String(e?.message || e)}`)
+        try {
+          const data = okOrThrow(await ctx.rest('/settings'))
+          if (at === version.current && data?.settings) setLayout(layoutPreferences(data.settings))
+        } catch { /* Keep the current controls and report the save error. */ }
+      })
+  }
+  return [layout, update, error]
 }
 
 function LayoutControls({ layout, update }) {
@@ -1575,7 +1598,7 @@ function DrivePage({ ctx }) {
   const setPreview = useCallback(item => setPreviewRaw(item ? { ...item, n: ++opened.current } : null), [])
   const [collapsed, setCollapsedRaw] = useState(() => ctx.storage.get('collapsed', []))
   const [right, setRightRaw] = useState(() => ctx.storage.get('right', []))
-  const [layout, updateLayout] = useLayoutPreferences(ctx)
+  const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx)
   const [viewerShare, setViewerShare] = useState(() => clampPaneShare(ctx.storage.get('viewer-share', 0.46)))
   const workBox = useRef(null)
   const resizeViewer = (position, final) => {
@@ -1663,6 +1686,7 @@ function DrivePage({ ctx }) {
   return jsxs('div', { className: 'adr', children: [rail,
     jsxs('div', { className: 'adr-main', children: [
       jsx(LayoutControls, { layout, update: updateLayout }),
+      layoutError && jsx('p', { role: 'alert', className: 'adr-err', children: layoutError }),
       jsxs('div', { ref: workBox, className: 'adr-work', 'data-viewer': layout.viewer, children: [
         jsx('div', { style: { flex: showViewer ? `${1 - viewerShare} 1 0` : '1 1 0', minWidth: 0, minHeight: 0, display: 'flex' },
           children: jsx(Panes, { ctx, drives: visible, right, browserLayout: layout.browsers, onPreview: setPreview, collapsed,
@@ -1677,7 +1701,7 @@ function DrivePage({ ctx }) {
 }
 
 function SettingsPage({ ctx }) {
-  const [layout, updateLayout] = useLayoutPreferences(ctx)
+  const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx)
   const { drives, error, reload } = useDrives(ctx)
   const [draft, setDraft] = useState(null)
   const [source, setSource] = useState('')
@@ -1716,9 +1740,10 @@ function SettingsPage({ ctx }) {
       onChange: ev => update(key, ev.target.value) })] }, key)
   return jsxs('div', { className: 'adr-settings', children: [
     jsx('h3', { children: 'Advanced Drive settings' }),
-    jsx('h3', { children: 'Layout on this desktop' }),
+    jsx('h3', { children: 'Layout' }),
     jsx(LayoutControls, { layout, update: updateLayout }),
-    jsx('p', { children: 'Layout changes are saved immediately on this desktop. Drag dividers to resize; double-click to reset.' }),
+    layoutError && jsx('p', { role: 'alert', className: 'adr-err', children: layoutError }),
+    jsx('p', { children: 'Layout choices are saved immediately in settings. Drag dividers to resize; double-click to reset.' }),
     settingsError && jsx('p', { role: 'alert', className: 'adr-err', children: `Settings: ${settingsError}` }),
     !draft && !settingsError && jsx('p', { children: 'Loading settings…' }),
     draft && jsxs('form', { className: 'adr-settings', onSubmit: save, children: [
