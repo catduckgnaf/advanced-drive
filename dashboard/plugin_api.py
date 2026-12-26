@@ -88,6 +88,16 @@ def _s(body: Any, key: str, default: Any = None) -> Any:
 
 # --------------------------------------------------------------------------- reads
 
+@router.get("/settings")
+def get_settings() -> dict:
+    return _call(lambda: _core().settings_payload())
+
+
+@router.post("/settings")
+def save_settings(body: dict = Body(...)) -> dict:
+    return _write(lambda: _core().save_settings(body))
+
+
 @router.get("/roots")
 def roots() -> dict:
     return _call(lambda: _core().roots_payload())

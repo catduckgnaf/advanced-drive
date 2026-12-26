@@ -35,7 +35,8 @@ PREVIEW_TYPES = {
 }
 DEFAULT_TRASH_DAYS = 30
 DEFAULTS: dict[str, Any] = {"roots": [], "max_entries": DEFAULT_MAX_ENTRIES, "shared_settings": False,
-                            "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {}}
+                            "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {},
+                            "single_click_files": False, "single_click_folders": False}
 MODES = ("read", "write")
 TYPES = ("files", "vault", "hermes-config")
 TYPE_ALIASES = {"": "files", "folder": "files", "obsidian": "vault", "config": "hermes-config",
@@ -137,6 +138,76 @@ def settings() -> dict:
             if shared.get(k) is not None:
                 out[k] = shared[k]
     return out
+
+
+def _settings_store():
+    from hermes_cli.config_store import ConfigStore
+    return ConfigStore.active()
+
+
+def settings_payload() -> dict:
+    return {"settings": settings()}
+
+
+def save_settings(changes: Any) -> dict:
+    """Apply a validated partial update to the active profile in one Hermes config transaction."""
+    allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders"}
+    if not isinstance(changes, dict) or not changes or set(changes) - allowed:
+        raise DriveError(422, "expected a non-empty settings object with known fields")
+    for key in ("shared_settings", "single_click_files", "single_click_folders"):
+        if key in changes and type(changes[key]) is not bool:
+            raise DriveError(422, f"{key} must be a boolean")
+    for key, low, high in (("max_entries", 50, 20000), ("trash_days", 1, 365)):
+        if key in changes and (type(changes[key]) is not int or not low <= changes[key] <= high):
+            raise DriveError(422, f"{key} must be an integer from {low} to {high}")
+    try:
+        store = _settings_store()
+        version = store.cas_version()
+        local = _entry_settings(store.read_unbuffered())
+        sharing = changes.get("shared_settings", local.get("shared_settings") is True)
+        if sharing and profile_home() != root_home() and set(changes) & {"roots", "max_entries", "trash_days"}:
+            raise DriveError(403, "shared settings are read-only in a profile; disable sharing or edit the root profile")
+        if "roots" in changes:
+            roots = changes["roots"]
+            if not isinstance(roots, list) or len(roots) > MAX_ROOTS:
+                raise DriveError(422, f"roots must be a list of at most {MAX_ROOTS} drives")
+            for item in roots:
+                if not isinstance(item, (dict, str)):
+                    raise DriveError(422, "each drive must be a mapping or path string")
+                if isinstance(item, dict):
+                    if _kind(item.get("type")) is None or item.get("mode", "read") not in MODES:
+                        raise DriveError(422, "invalid drive type or mode")
+                    for name in ("key", "label", "path"):
+                        if name in item and not isinstance(item[name], str):
+                            raise DriveError(422, f"drive {name} must be a string")
+                    if "ignore" in item and not isinstance(item["ignore"], (str, list)):
+                        raise DriveError(422, "drive ignore must be a string or list")
+                    if "local" in item and not isinstance(item["local"], (str, dict)):
+                        raise DriveError(422, "drive local must be a string or mapping")
+            if len(parse_roots(roots)) != len(roots):
+                raise DriveError(422, "each drive needs a valid absolute path")
+            # Keep unrecognised fields on existing drives identified by stable key or path.
+            old = local.get("roots", [])
+            old = old if isinstance(old, list) else []
+            merged = []
+            for item in roots:
+                if isinstance(item, dict):
+                    identity = item.get("key") or item.get("path")
+                    matches = [r for r in old if isinstance(r, dict) and identity and
+                               (r.get("key") or r.get("path")) == identity]
+                    if len(matches) > 1:
+                        raise DriveError(422, "ambiguous drive identity")
+                    item = {**(matches[0] if matches else {}), **item}
+                merged.append(item)
+            changes = {**changes, "roots": merged}
+        store.patch_keys(set_keys={f"plugins.entries.{PLUGIN}.settings.{key}": value
+                                   for key, value in changes.items()}, expected_version=version)
+    except DriveError:
+        raise
+    except Exception as exc:
+        logger.warning("advanced-drive: cannot save settings: %s", exc)
+        raise DriveError(503, "cannot save settings; configuration was not changed") from exc
+    return {"ok": True, **settings_payload()}
 
 
 def _slug(text: str) -> str:
