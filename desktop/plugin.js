@@ -33361,6 +33361,46 @@ function secureLinks(container, base, openExternal) {
   }
 }
 
+// desktop/pdfsession.mjs
+function quietly(fn2) {
+  try {
+    fn2()?.catch?.(() => {
+    });
+  } catch {
+  }
+}
+function pdfSession(getDocument2, params) {
+  const task = getDocument2(params);
+  let render = null;
+  let closed = false;
+  const cancel = () => quietly(() => render?.cancel());
+  return {
+    document: task.promise,
+    get closed() {
+      return closed;
+    },
+    /** Draw one page. false when the session closed before it could start. */
+    async draw(page, options) {
+      if (closed) return false;
+      const mine = page.render(options);
+      render = mine;
+      try {
+        await mine.promise;
+      } finally {
+        if (render === mine) render = null;
+      }
+      return true;
+    },
+    cancel,
+    close() {
+      if (closed) return;
+      closed = true;
+      cancel();
+      quietly(() => task.destroy());
+    }
+  };
+}
+
 // desktop/settings.mjs
 function settingsDraft(settings = {}) {
   return {
@@ -99501,16 +99541,18 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
   const act = useMemo(() => actions(ctx), [ctx]);
   useEffect(() => {
     let cancelled = false;
-    let doc = null;
+    let session = null;
     setState({ loading: true });
     (async () => {
       const raw = unwrap(await ctx.rest(`/preview?${query({ root: item.root, path: item.rel })}`));
+      if (cancelled) return;
       if (!raw?.content || typeof raw.content !== "string") throw new Error("invalid preview response");
       const binary = atob(raw.content);
       const bytes = new Uint8Array(binary.length);
       for (let i3 = 0; i3 < binary.length; i3++) bytes[i3] = binary.charCodeAt(i3);
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdf_worker_min_exports;
-      doc = await getDocument({ data: bytes, useSystemFonts: true }).promise;
+      session = pdfSession(getDocument, { data: bytes, useSystemFonts: true });
+      const doc = await session.document;
       const box = pages.current;
       if (cancelled || !box) return;
       box.replaceChildren();
@@ -99526,7 +99568,7 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
         canvas.style.width = `${Math.floor(viewport.width / ratio)}px`;
         canvas.setAttribute("aria-label", `Page ${n3}`);
         box.append(canvas);
-        await page.render({ canvasContext: canvas.getContext("2d"), canvas, viewport }).promise;
+        await session.draw(page, { canvasContext: canvas.getContext("2d"), canvas, viewport });
       }
       if (!cancelled) setState({ loading: false, pages: doc.numPages, shown });
     })().catch((e3) => {
@@ -99534,7 +99576,7 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
     });
     return () => {
       cancelled = true;
-      if (doc) void doc.destroy();
+      session?.close();
     };
   }, [ctx, item.root, item.rel]);
   const lp = toLocal(drive?.local, item.rel);

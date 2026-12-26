@@ -21,6 +21,7 @@ import {
 import { renderAsync as renderDocx } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import { secureLinks } from './doclinks.mjs'
+import { pdfSession } from './pdfsession.mjs'
 import { editLocation, settingsDraft, settingsPatch, shouldActivate, stabilizeLocations } from './settings.mjs'
 import { getDocument as getPdf } from 'pdfjs-dist/build/pdf.min.mjs'
 import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs'
@@ -564,16 +565,18 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
   const act = useMemo(() => actions(ctx), [ctx])
   useEffect(() => {
     let cancelled = false
-    let doc = null
+    let session = null
     setState({ loading: true })
     ;(async () => {
       const raw = unwrap(await ctx.rest(`/preview?${query({ root: item.root, path: item.rel })}`))
+      if (cancelled) return
       if (!raw?.content || typeof raw.content !== 'string') throw new Error('invalid preview response')
       const binary = atob(raw.content)
       const bytes = new Uint8Array(binary.length)
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdfWorker
-      doc = await getPdf({ data: bytes, useSystemFonts: true }).promise
+      session = pdfSession(getPdf, { data: bytes, useSystemFonts: true })
+      const doc = await session.document
       const box = pages.current
       if (cancelled || !box) return
       box.replaceChildren()
@@ -589,11 +592,11 @@ function PdfPreview({ ctx, item, drive, nav, onClose }) {
         canvas.style.width = `${Math.floor(viewport.width / ratio)}px`
         canvas.setAttribute('aria-label', `Page ${n}`)
         box.append(canvas)
-        await page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport }).promise
+        await session.draw(page, { canvasContext: canvas.getContext('2d'), canvas, viewport })
       }
       if (!cancelled) setState({ loading: false, pages: doc.numPages, shown })
     })().catch(e => { if (!cancelled) setState({ loading: false, error: String(e?.message || e) }) })
-    return () => { cancelled = true; if (doc) void doc.destroy() }
+    return () => { cancelled = true; session?.close() }
   }, [ctx, item.root, item.rel])
   const lp = toLocal(drive?.local, item.rel)
   const fallback = state.loading ? null : pdfFallback(state.error, state.pages || 0, lp)
