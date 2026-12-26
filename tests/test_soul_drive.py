@@ -58,3 +58,40 @@ def test_soul_symlinks_and_unlisted_homes_are_refused(tmp_path, monkeypatch):
     roots, _ = core.config()
     with pytest.raises(core.DriveError):
         core.find_root(roots, roots[0].key)
+
+
+def test_soul_trash_does_not_reveal_profile_metadata(tmp_path, monkeypatch):
+    active, _ = setup_profiles(tmp_path, monkeypatch)
+    entry = active / core.TRASH / '1234567890-abcdef123456'
+    entry.mkdir(parents=True)
+    (entry / 'meta.json').write_text('{"path":"auth.json","size":123}')
+    monkeypatch.setattr(core, 'settings', lambda: {'roots': [{'type': 'hermes-soul', 'path': str(active)}]})
+    root = core.config()[0][0]
+    assert fsops.trash_list(root.key)['entries'] == []
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from advanced_drive.dashboard import plugin_api
+    app = FastAPI()
+    app.include_router(plugin_api.router, prefix='/api/plugins/advanced-drive')
+    response = TestClient(app).get('/api/plugins/advanced-drive/trash', params={'root': root.key})
+    assert response.status_code == 200
+    assert response.json()['entries'] == []
+
+
+def test_soul_refuses_hardlinks_and_profile_symlinks(tmp_path, monkeypatch):
+    import os
+    active, other = setup_profiles(tmp_path, monkeypatch)
+    monkeypatch.setattr(core, 'settings', lambda: {'roots': [{'type': 'hermes-soul', 'path': str(active)}]})
+    root = core.config()[0][0]
+    (active / 'SOUL.md').unlink()
+    os.link(active / 'auth.json', active / 'SOUL.md')
+    assert core.list_dir(root.key)['entries'] == []
+    with pytest.raises(core.DriveError):
+        fsops.read_text(root.key, 'SOUL.md')
+    (active / 'SOUL.md').unlink()
+    active.rename(tmp_path / 'moved')
+    active.symlink_to(other, target_is_directory=True)
+    with pytest.raises(core.DriveError):
+        fsops.read_text(root.key, 'SOUL.md')
+    with pytest.raises(core.DriveError):
+        core.list_dir(root.key)

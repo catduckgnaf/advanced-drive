@@ -557,6 +557,18 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
     ``link: outside`` and carry no size or type, so the page shows them dimmed and never opens them."""
     roots, cap = config()
     root = find_root(roots, key)
+    if root.kind == "hermes-soul":
+        if clean_rel(rel):
+            raise DriveError(404, "not a folder")
+        from . import fsops
+        with fsops.Folder(root, []) as folder:
+            st = folder.lstat("SOUL.md")
+        entries = []
+        if st is not None and stat_mod.S_ISREG(st.st_mode) and st.st_nlink == 1:
+            entries.append({"name": "SOUL.md", "dir": False, "size": st.st_size, "mtime": st.st_mtime})
+        return {"root": root.key, "path": "", "abs": root.path.as_posix().rstrip("/") or "/",
+                "entries": entries[:cap], "truncated": len(entries) > cap,
+                "type": root.kind, "mode": root.mode}
     target, rel = resolve(root, rel)
     if root.kind == "hermes-config":
         hidden = False   # never dotfiles (.env) on the config drive

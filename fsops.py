@@ -105,7 +105,22 @@ class Folder:
         self.parts = list(parts)
         self.fd = -1
         try:
-            fd = os.open(self.real_root, _DIR)
+            if root.kind == "hermes-soul":
+                if not CAN_WRITE:
+                    raise DriveError(501, "SOUL reading needs POSIX file APIs")
+                # Walk the configured path itself, never a realpath that may have
+                # been redirected by a symlink swap after root validation.
+                fd = os.open(root.path.anchor, _DIR | _NOFOLLOW)
+                try:
+                    for component in root.path.parts[1:]:
+                        nxt = os.open(component, _DIR | _NOFOLLOW, dir_fd=fd)
+                        os.close(fd)
+                        fd = nxt
+                except BaseException:
+                    os.close(fd)
+                    raise
+            else:
+                fd = os.open(self.real_root, _DIR)
         except OSError:
             raise DriveError(503, "the drive's folder is not reachable")
         try:
@@ -353,12 +368,15 @@ def _read_leaf(folder: Folder, name: str) -> Optional[tuple[bytes, os.stat_resul
         raise
     try:
         st = os.fstat(fd)
-        if not stat_mod.S_ISREG(st.st_mode):
-            raise DriveError(400, "not a file")
+        if not stat_mod.S_ISREG(st.st_mode) or (folder.root.kind == "hermes-soul" and st.st_nlink != 1):
+            raise DriveError(400, "not a private regular file")
         if st.st_size > MAX_TEXT_BYTES:
             raise DriveError(413, "file exceeds the 2 MiB text limit")
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            return fh.read(MAX_TEXT_BYTES + 1), st
+            raw = fh.read(MAX_TEXT_BYTES + 1)
+        if len(raw) > MAX_TEXT_BYTES:
+            raise DriveError(413, "file exceeds the 2 MiB text limit")
+        return raw, st
     finally:
         os.close(fd)
 
@@ -694,6 +712,8 @@ def trash_list(key: str) -> dict:
     roots, _cap = core.config()
     root = core.find_root(roots, key)
     days = core.trash_days()
+    if root.kind == "hermes-soul":
+        return {"ok": True, "entries": [], "days": days}
     out: list[dict] = []
     real = Path(os.path.realpath(root.path)) / core.TRASH
     if not real.is_dir() or real.is_symlink():
