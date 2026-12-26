@@ -182,6 +182,6 @@ test('file changes invalidate in-flight and displayed search results', () => {
 })
 
 test('filter and search are distinct labelled inputs', () => {
-  assert.match(src, /placeholder: 'Filter', 'aria-label': `Filter/)
-  assert.match(src, /placeholder: 'Search',[\s\S]*?'aria-label': `Search/)
+  assert.match(src, /placeholder: 'Filter this folder', 'aria-label': `Filter/)
+  assert.match(src, /className: 'adr-filter adr-search'[\s\S]*?'aria-label': `Search/)
 })

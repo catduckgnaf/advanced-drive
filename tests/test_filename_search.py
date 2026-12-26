@@ -1,7 +1,10 @@
 """Recursive filename search never reads contents or follows links."""
+import contextvars
 import importlib.util
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -244,3 +247,44 @@ def test_search_route_and_errors(drive):
     assert client.get("/filenames", params={"root": "drive", "q": "report", "path": "Docs/missing"}).status_code == 404
     assert client.get("/filenames", params={"root": "missing", "q": "x"}).status_code == 404
     assert client.get("/filenames", params={"root": "drive", "q": "x" * 201}).status_code == 422
+
+
+def _idle(timeout=5.0):
+    end = time.time() + timeout
+    while core._search_active and time.time() < end:
+        time.sleep(0.01)
+    return not core._search_active
+
+
+def test_hung_filesystem_call_answers_on_time_and_caps_threads(drive, monkeypatch):
+    release = threading.Event()
+    original = core._search_mount_id
+
+    def hang(fd):
+        release.wait(10)
+        return original(fd)
+
+    monkeypatch.setattr(core, "_search_mount_id", hang)
+    monkeypatch.setattr(core, "SEARCH_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(core, "SEARCH_GRACE_SECONDS", 0.05)
+    try:
+        for _ in range(core.SEARCH_MAX_PER_DRIVE):
+            out = core.search_filenames("drive", "report")
+            assert out == {"root": "drive", "query": "report", "entries": [], "partial": True}
+        with pytest.raises(core.DriveError) as err:
+            core.search_filenames("drive", "report")
+        assert err.value.status == 429
+    finally:
+        release.set()
+    assert _idle()
+
+
+def test_search_thread_keeps_the_request_context(drive, monkeypatch):
+    marker = contextvars.ContextVar("marker", default="lost")
+    seen = []
+    conf = core._profile_config
+    monkeypatch.setattr(core, "_profile_config", lambda: seen.append(marker.get()) or conf())
+    marker.set("request")
+    core.search_filenames("drive", "report")
+    assert seen and set(seen) == {"request"}
+    assert _idle()

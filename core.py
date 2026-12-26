@@ -15,10 +15,12 @@ Settings are per profile, read on every call through ``get_hermes_home()`` / ``l
 from __future__ import annotations
 
 import base64
+import contextvars
 import logging
 import os
 import re
 import stat as stat_mod
+import threading
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, Optional
 
@@ -573,6 +575,11 @@ SEARCH_MAX_ENTRIES = 10000
 SEARCH_MAX_DEPTH = 20
 SEARCH_MAX_START_DEPTH = 256
 SEARCH_MAX_SECONDS = 2.0
+SEARCH_GRACE_SECONDS = 0.5   # lets a walk that noticed its deadline hand back its own answer
+SEARCH_MAX_ACTIVE = 4        # search threads alive at once, stuck ones included
+SEARCH_MAX_PER_DRIVE = 2
+_search_lock = threading.Lock()
+_search_active: dict[str, int] = {}
 
 
 def _search_mount_id(fd: int) -> int:
@@ -591,15 +598,56 @@ def _search_mount_id(fd: int) -> int:
     raise OSError("mount identity unavailable")
 
 
+def _search_release(key: str) -> None:
+    with _search_lock:
+        _search_active[key] -= 1
+        if not _search_active[key]:
+            del _search_active[key]
+
+
 def search_filenames(key: str, query: str = "", path: str = "") -> dict:
-    """Search visible names only. Limits are cooperative between filesystem calls."""
+    """Search visible names only. A filesystem call on a dead network mount may never return, so the walk runs
+    on its own thread and the answer comes back on time as ``partial``. A stuck walk keeps its slot until the
+    call returns, so hung mounts cannot pile up threads."""
+    with _search_lock:
+        if sum(_search_active.values()) >= SEARCH_MAX_ACTIVE or _search_active.get(key, 0) >= SEARCH_MAX_PER_DRIVE:
+            raise DriveError(429, "filename search is busy; try again shortly")
+        _search_active[key] = _search_active.get(key, 0) + 1
+    result = {"root": key, "query": str(query or "").strip(), "entries": [], "partial": False}
+    done, cancel, failure = threading.Event(), threading.Event(), []
+    context = contextvars.copy_context()   # the request's profile (HERMES_HOME) follows the walk
+
+    def work() -> None:
+        try:
+            context.run(_walk_filenames, key, path, result, cancel)
+        except BaseException as exc:
+            failure.append(exc)
+        finally:
+            _search_release(key)
+            done.set()
+
+    try:
+        threading.Thread(target=work, daemon=True, name="advanced-drive-search").start()
+    except RuntimeError:
+        _search_release(key)
+        raise DriveError(503, "cannot start a filename search")
+    if not done.wait(SEARCH_MAX_SECONDS + SEARCH_GRACE_SECONDS):
+        cancel.set()
+        return {**result, "entries": list(result["entries"]), "partial": True}
+    if failure:
+        raise failure[0]
+    return result
+
+
+def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) -> None:
+    """Fill ``result``. Limits here are checked between filesystem calls."""
     import time
     from . import configdrive, fsops
 
     deadline = time.monotonic() + SEARCH_MAX_SECONDS
     roots, _cap = config()
     root = find_root(roots, key)
-    query = str(query or "").strip()
+    query = result["query"]
     if len(query) > 200:
         raise DriveError(400, "search query too long")
     path = clean_rel(path)
@@ -610,16 +658,17 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
     if start and start[0] == TRASH:
         raise DriveError(404, "not found")
     for i, name in enumerate(start):
-        if not configdrive._name_ok(name) or not _shown(root, "/".join(start[:i]), name, True):
+        if not configdrive._name_ok(name):
+            raise DriveError(404, "search leaves out hidden and credential-named folders")
+        if not _shown(root, "/".join(start[:i]), name, True):
             raise DriveError(404, "not found")
-    result = {"root": root.key, "query": query, "entries": [], "partial": False}
     import sys
     if (not fsops.CAN_WRITE or os.scandir not in os.supports_fd
             or sys.platform != "linux" or not hasattr(os, "O_PATH")):
         raise DriveError(501, "filename search needs Linux directory and mount APIs")
     if time.monotonic() >= deadline:
         result["partial"] = True
-        return result
+        return
 
     # Pin the root before validating it again. Never reopen its pathname during
     # traversal: it may be replaced with a symlink after the initial guard.
@@ -644,7 +693,7 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
             fd = os.dup(pinned.fd)
             try:
                 for name in parts:
-                    if time.monotonic() >= deadline:
+                    if cancel.is_set() or time.monotonic() >= deadline:
                         raise TimeoutError
                     nxt = os.open(name, fsops._DIR | fsops._NOFOLLOW, dir_fd=fd)
                     os.close(fd)
@@ -661,19 +710,19 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
             os.close(start_fd)
         except TimeoutError:
             result["partial"] = True
-            return result
+            return
         except FileNotFoundError:
             raise DriveError(404, "no such folder")
         except OSError:
             raise DriveError(503, "cannot read the folder")
         if not query:
-            return result
+            return
 
         pending = [start]
         seen = 0
         needle = query.casefold()
         while pending:
-            if time.monotonic() >= deadline:
+            if cancel.is_set() or time.monotonic() >= deadline:
                 result["partial"] = True
                 break
             parts = pending.pop()
@@ -683,7 +732,7 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
                 try:
                     with os.scandir(fd) as entries:
                         for entry in entries:
-                            if seen >= SEARCH_MAX_ENTRIES or time.monotonic() >= deadline:
+                            if seen >= SEARCH_MAX_ENTRIES or cancel.is_set() or time.monotonic() >= deadline:
                                 result["partial"] = True
                                 break
                             seen += 1
@@ -740,7 +789,6 @@ def search_filenames(key: str, query: str = "", path: str = "") -> dict:
                 if parts == start:
                     raise DriveError(503, "the search folder is not reachable")
                 result["partial"] = True
-    return result
 
 
 def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
