@@ -20,6 +20,7 @@ async function mount(confirmation = false) {
   const ctx = { rest: async (path, init) => {
     calls.push({ path, init })
     if (init?.method === 'POST') return { ok: true }
+    if (path === '/locations/suggestions') return { suggestions: [{ label: 'active Skills', path: '/profile/skills', type: 'files', mode: 'read' }] }
     return { settings: { roots: [root] }, root_keys: ['docs'] }
   } }
   const create = new Function('useState', 'useEffect', 'useCallback', 'jsx', 'jsxs', 'Button', 'ctxUnused', '$settings', 'stabilizeLocations', 'editLocation', 'OS', 'window', `${transport}\n${manager}\nreturn LocationManager`)
@@ -35,6 +36,18 @@ function nodes(tree) {
   return [tree, ...nodes(tree.props?.children)]
 }
 function button(tree, label) { return nodes(tree).find(n => n.type === 'button' && n.props.children === label) }
+
+test('suggestions are only added on click, read-only and with optimistic roots', async () => {
+  const app = await mount()
+  assert.equal(app.calls.filter(c => c.init?.method === 'POST').length, 0)
+  const add = button(app.render(), 'Add active Skills')
+  assert.ok(add)
+  await add.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  const call = app.calls.find(c => c.path === '/settings' && c.init?.method === 'POST')
+  assert.deepEqual(call.init.body.expected_roots, [app.root])
+  assert.deepEqual(call.init.body.settings.roots, [app.root, { label: 'active Skills', path: '/profile/skills', type: 'files', mode: 'read' }])
+})
 
 test('declining write access leaves the backend unchanged and warns about skills', async () => {
   const app = await mount(false)
