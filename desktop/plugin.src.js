@@ -1439,8 +1439,7 @@ function LocationManager({ ctx, onChange }) {
     setEditor({ index, label: item.label || '', path: item.path || '', type: item.type || 'files', mode: item.mode || 'read', localPath: mapped, localChanged: false })
   }
   const update = (name, value) => setEditor(e => ({ ...e, [name]: value }))
-  const confirmWrite = item => window.confirm('Enable read/write access? Files in this location can be changed.' +
-    (/skills/i.test(item.path) ? ' Direct edits to skills bypass Hermes skill approval.' : ''))
+  const confirmWrite = () => window.confirm('Enable read/write access? Files in this location can be changed. Direct edits to skills bypass Hermes skill approval.')
   const save = async ev => {
     ev.preventDefault()
     if (busy || !editor || !roots) return
@@ -1596,7 +1595,7 @@ function DrivePage({ ctx }) {
 }
 
 function SettingsPage({ ctx }) {
-  const { drives, error } = useDrives(ctx)
+  const { drives, error, reload } = useDrives(ctx)
   const [draft, setDraft] = useState(null)
   const [source, setSource] = useState('')
   const [sharedReadonly, setSharedReadonly] = useState(false)
@@ -1652,7 +1651,7 @@ function SettingsPage({ ctx }) {
       saved && jsx('p', { role: 'status', children: 'Settings saved.' })
     ] }),
     jsx('h3', { children: 'Drives for this profile' }),
-    jsx(LocationManager, { ctx }),
+    jsx(LocationManager, { ctx, onChange: reload }),
     error && jsx('p', { children: `The backend did not answer: ${error}` }),
     drives && !drives.length && jsx('p', { children: 'None configured yet.' }),
     drives && drives.length > 0 && jsx('table', { children: jsxs('tbody', { children: [
