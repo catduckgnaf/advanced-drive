@@ -13,6 +13,13 @@ test('editing a location preserves its identity, ignore rules, unknown fields an
   assert.equal(original.local.windows[''], 'C:\\old')
 })
 
+test('editing a string local mapping preserves other platforms and clearing removes only this one', () => {
+  const original = { path: '/docs', local: '/shared' }
+  assert.deepEqual(editLocation(original, { localPath: '' }, 'linux').local,
+    { windows: '/shared', macos: '/shared' })
+  assert.deepEqual(editLocation({ path: '/docs', local: { linux: '/old' } }, { localPath: '' }, 'linux').local, {})
+})
+
 test('new locations default to read and do not implicitly add local mappings', () => {
   assert.deepEqual(editLocation(null, { label: 'Docs', path: '/docs', type: 'files' }, 'linux'),
     { label: 'Docs', path: '/docs', type: 'files', mode: 'read' })
