@@ -67,6 +67,8 @@ def test_profile_save_without_config_store_preserves_other_data(env, monkeypatch
     {"browser_layout": "below"}, {"viewer_layout": "stacked"},
     {"browser_layout": None}, {"viewer_layout": []},
     {"browser_layout": True}, {"viewer_layout": 1},
+    {"viewer_appearance": "neon"}, {"viewer_appearance": None}, {"viewer_font_size": 49}, {"viewer_font_size": 301},
+    {"viewer_font_size": "100"}, {"list_font_size": 79}, {"list_font_size": 201}, {"list_font_size": True},
 ])
 def test_invalid_values_do_not_write(env, patch):
     root, profile, client = env
@@ -224,3 +226,18 @@ def test_simultaneous_patches_do_not_silently_lose_updates(env):
             assert result["status"] in (409, 503)
     assert any(result["ok"] for result in results)
     assert saved["future"] == {"keep": True}
+
+
+def test_viewer_settings_default_to_todays_look_and_stay_local_under_sharing(env):
+    root, profile, client = env
+    current = client.get("/settings").json()["settings"]
+    assert current["viewer_appearance"] == "theme"
+    assert current["viewer_font_size"] == 100
+    assert current["list_font_size"] == 100
+    write_config(profile, config({"shared_settings": True}))
+    before = root.read_bytes()
+    patch = {"viewer_appearance": "dark", "viewer_font_size": 150, "list_font_size": 125}
+    assert post(client, patch)["ok"] is True
+    saved = client.get("/settings").json()["settings"]
+    assert {key: saved[key] for key in patch} == patch
+    assert root.read_bytes() == before

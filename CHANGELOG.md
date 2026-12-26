@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Files stay readable whatever the Hermes theme is. Pick the viewer's appearance (Match Hermes theme, Light, Dark or Hermes default colors) in the viewer header or settings. Every look has an opaque page; Light shows Word files as written, and the others keep their text, table shading and highlights readable.
+- Change text size from the viewer header (with a default in settings), zoom and invert PDFs, and size the file list separately.
+- Show a file's size, when known, in the viewer header and the selection bar; narrow drive panes keep the Size column.
+- Fix closing or switching away from a PDF preview taking down the whole page (`doc.destroy is not a function`). Closing also works while the file is still loading, and stops a page that is being drawn.
 - Choose stacked or side-by-side browsers and a viewer beside or below them from the Drive page or settings. Drag dividers to resize and double-click to reset; choices and sizes are remembered on this desktop.
 - Filter the current folder or search separately: file drives search names recursively, while vaults search note names and text. Incomplete searches are marked, and stale responses are discarded.
 - Manage locations from the Drive page and settings, including read/write confirmation and gateway path checks.

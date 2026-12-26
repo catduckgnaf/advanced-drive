@@ -7,6 +7,7 @@
     "test:bundle": "node --test tests/preview-bundle.test.mjs tests/layout.test.mjs tests/sdk-surface.test.mjs tests/doclinks.test.mjs"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "1.2.1",
     "esbuild": "0.28.2"
   },
   "dependencies": {
