@@ -200,9 +200,10 @@ def save_settings(changes: Any) -> dict:
                 merged = []
                 for item in roots:
                     if isinstance(item, dict):
-                        identity = item.get("key") or item.get("path")
-                        matches = [r for r in old if isinstance(r, dict) and identity and
-                                   (r.get("key") or r.get("path")) == identity]
+                        key, path = item.get("key"), item.get("path")
+                        matches = [r for r in old if isinstance(r, dict) and
+                                   ((key and r.get("key") == key) or
+                                    (path and r.get("path") == path))]
                         if len(matches) > 1:
                             raise DriveError(422, "ambiguous drive identity")
                         item = {**(matches[0] if matches else {}), **item}

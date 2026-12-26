@@ -116,7 +116,9 @@ plugins:
 | `max_entries` | `2000` | per-folder cap (50 to 20000). Folders always list first; only files are cut off. |
 | `trash_days` | `30` | how long deleted items stay restorable in each drive's trash (1 to 365). |
 | `generated_files` | `{}` | more files the Hermes config drive opens read-only, as `{file name: what to edit instead}`. |
-| `shared_settings` | `false` | `true` uses the root home's `roots` and `max_entries` instead of this profile's, so one list serves every profile that turns it on |
+| `shared_settings` | `false` | `true` uses the root home's `roots`, `max_entries`, and `trash_days` instead of this profile's. |
+| `single_click_files` | `false` | Open files with a single click instead of a double click. |
+| `single_click_folders` | `false` | Open folders with a single click instead of a double click. |
 
 The page picks up changes when the window regains focus or when you press ↻ next to *Drives*.
 
