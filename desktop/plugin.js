@@ -33393,10 +33393,10 @@ function stabilizeLocations(roots, keys2) {
     const item = typeof root === "string" ? { path: root } : { ...root };
     if (item.key) {
       const slug = String(item.key).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "drive";
-      if (slug.slice(0, 40) !== keys2[i3])
+      const collisionKey = typeof item.key === "string" && /^[a-z0-9][a-z0-9-]{39}-(?:[2-9]|[1-9][0-9]+)$/.test(item.key);
+      if ((collisionKey ? item.key : slug.slice(0, 40)) !== keys2[i3])
         throw new Error("Some location keys are ambiguous. Correct the configuration before editing locations here.");
     } else {
-      if (keys2[i3].length > 40) throw new Error("A generated location key is too long to preserve safely. Correct the configuration before editing locations here.");
       item.key = keys2[i3];
     }
     return item;
