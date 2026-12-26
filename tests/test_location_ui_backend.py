@@ -23,10 +23,13 @@ def test_ui_mode_transition_controls_real_saves(tmp_path, monkeypatch):
     target = drive / "notes.txt"
     target.write_text("original\n", encoding="utf-8")
     root = {"key": "docs", "label": "Documents", "path": str(drive), "mode": "read"}
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
     config = home / "config.yaml"
     config.write_text(json.dumps({"plugins": {"entries": {"advanced-drive": {
-        "settings": {"roots": [root, {"label": "a" * 40, "path": str(drive)},
-                              {"label": "a" * 40, "path": str(drive), "extra": "kept"}]}
+        "settings": {"roots": [root, {"label": "a" * 40, "path": str(first)},
+                              {"label": "a" * 40, "path": str(second), "extra": "kept"}]}
     }}}}), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(core, "profile_home", lambda: home)
