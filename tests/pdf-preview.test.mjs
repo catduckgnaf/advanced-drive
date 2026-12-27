@@ -81,10 +81,11 @@ function mount({ rest, pages = 3 } = {}) {
   const jsx = (type, props) => ({ type, props })
   const create = new Function('useState', 'useRef', 'useMemo', 'useEffect', 'jsx', 'jsxs', 'Pane', 'Button', 'actions', 'toLocal',
     'pdfFallback', 'unwrap', 'query', 'getPdf', 'pdfWorker', 'pdfSession', 'document', 'window', 'MAX_PDF_PAGES', 'PDF_PIXELS',
+    'PDF_DECODERS', 'SLOW_MS',
     `${component}\nreturn PdfPreview`)
   const PdfPreview = create(useState, useRef, useMemo, useEffect, jsx, jsx, 'pane', 'button', () => ({}), () => null,
     () => null, unwrap, p => new URLSearchParams(p).toString(), getDocument, pdfWorker, pdfSession, document,
-    { devicePixelRatio: 1 }, 60, 128e6)
+    { devicePixelRatio: 1 }, 60, 128e6, undefined, 600000)
   const state = () => slots.find(s => s && typeof s === 'object' && 'loading' in s)
   const render = () => {
     cursor = 0; effects = []

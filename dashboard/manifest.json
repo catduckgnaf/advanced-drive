@@ -3,7 +3,7 @@
   "label": "Advanced Drive",
   "description": "The backend for the Advanced Drive page: listings, previews, search, the plugin's own settings, and writes on drives set to mode write. The page lives in the Desktop app; the web dashboard only mounts the backend.",
   "icon": "HardDrive",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "tab": { "hidden": true },
   "entry": "dist/index.js",
   "api": "plugin_api.py"

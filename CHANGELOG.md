@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1
+
+Fixes found in a full review of 0.3.0.
+
+- **Word previews:** font names, list text and shape styles in a crafted file could add CSS to the whole app and fetch remote addresses. Styles from the file, embedded fonts included, now stay inside the preview, cannot draw over the app and load nothing from elsewhere.
+- **PDF previews:** JPEG 2000 and JBIG2 images, which most scans use, drew blank. Both decoders are now bundled.
+- **Unsaved edits** were dropped without asking when you opened another file, went Back or inserted a path in chat.
+- **Hermes config drive:** a second save after adding a secret could put one secret's value in another's place. `SOUL.md` opens again (read-only).
+- **Vault notes:** an image written as a file path or another scheme no longer becomes a link. A crafted note can no longer stall the backend or swell its properties. Headings such as `C#` keep the `#`.
+- **SOUL drives** open when a folder above the Hermes home is a link.
+- **Obsidian links** are copied: Hermes Desktop does not open them, so the old button only showed the address.
+- Uploads, copies, moves, deletes, restores and previews are no longer reported as failed after 30 seconds.
+
 ## 0.3.0
 
 The visible name is now **Advanced Drive**. The plugin ID, route and settings keys do not change, and the repository moved to `catduckgnaf/advanced-drive`.

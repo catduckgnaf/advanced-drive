@@ -18,6 +18,15 @@ export function docLink(raw, base) {
   return ALLOWED.has(url.protocol) ? { kind: 'external', url: url.href } : null
 }
 
+/** What a click on a link in a note does: Hermes opens web and email links; an Obsidian link it will not open,
+ *  so it is copied; anything else does nothing. */
+export function noteLink(raw) {
+  let url
+  try { url = new URL(String(raw || '').trim()) } catch { return null }
+  if (ALLOWED.has(url.protocol)) return 'open'
+  return url.protocol === 'obsidian:' ? 'copy' : null
+}
+
 export function secureLinks(container, base, openExternal) {
   for (const a of container.querySelectorAll('a')) {
     const link = docLink(a.getAttribute('href'), base)

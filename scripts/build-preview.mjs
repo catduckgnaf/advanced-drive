@@ -11,6 +11,7 @@ await build({
   format: 'esm',
   platform: 'browser',
   target: ['chrome120'],
+  loader: { '.wasm': 'binary' },
   external: ['@hermes/plugin-sdk', 'react', 'react/jsx-runtime'],
   legalComments: 'none',
   sourcemap: false,

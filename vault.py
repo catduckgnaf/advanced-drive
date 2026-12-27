@@ -9,6 +9,7 @@ through the drive's file operations (``fsops``), never from here.
 from __future__ import annotations
 
 import base64
+import bisect
 import fnmatch
 import os
 import re
@@ -26,7 +27,9 @@ MAX_NOTE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_FILES = 20_000
 MAX_RESULTS = 50
+MAX_PROPERTY_SIZE = 100_000   # entries plus characters of a note's properties sent to the page
 SEARCH_SECONDS = 4.0
+LINK_SCHEMES = ("http", "https", "mailto", "obsidian")   # obsidian: links are copied, not opened
 OBSIDIAN_UP = 6            # how many parent folders to look through for the vault's .obsidian folder
 
 
@@ -373,7 +376,7 @@ def snippet(text: str, at: int, width: int = 160) -> str:
 
 
 WIKILINK_RE = re.compile(r"!?\[\[([^\[\]\n]+?)\]\]")
-MDLINK_RE = re.compile(r"!?\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+MDLINK_RE = re.compile(r"!?\[[^\[\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FENCE_RE = re.compile(r"^(\s*)(```|~~~)")
 
 
@@ -385,11 +388,34 @@ def raw_links(text: str) -> list[str]:
 def raw_link_refs(text: str) -> list[tuple[str, bool]]:
     """``(target, relative)`` for every link in a note, outside code; ``relative`` is true for Markdown links."""
     _, body = split_frontmatter(text)
-    body = re.sub(r"(?ms)^([ \t]*)(```|~~~).*?^\1\2[ \t]*$", "", body)
+    body = _without_fences(body)
     body = re.sub(r"`[^`\n]*`", "", body)
     out = [(m.group(1), False) for m in WIKILINK_RE.finditer(body)]
     out += [(m.group(1), True) for m in MDLINK_RE.finditer(body) if not _external(m.group(1))]
     return out
+
+
+def _without_fences(text: str) -> str:
+    """``text`` without its closed code fences; an unclosed one is kept. One pass over the lines, so a note
+    full of unclosed fences costs no more than any other."""
+    lines = text.split("\n")
+    closers: dict[tuple[str, str], list[int]] = {}
+    for i, line in enumerate(lines):
+        m = FENCE_RE.match(line)
+        if m and not line[m.end():].strip(" \t"):
+            closers.setdefault((m.group(1), m.group(2)), []).append(i)
+    out, i = [], 0
+    while i < len(lines):
+        m = FENCE_RE.match(lines[i])
+        ends = closers.get((m.group(1), m.group(2)), []) if m else []
+        at = bisect.bisect_right(ends, i)
+        if at < len(ends):
+            out.append("")
+            i = ends[at] + 1
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
 
 
 def _external(href: str) -> bool:
@@ -437,18 +463,40 @@ def _simple_yaml(raw: str) -> dict:
     return out
 
 
-def _json_safe(value: Any, depth: int = 0) -> Any:
-    if depth > 6:
-        return str(value)
-    if isinstance(value, dict):
-        return {str(k): _json_safe(v, depth + 1) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_json_safe(v, depth + 1) for v in value]
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    return str(value)
+def _json_safe(value: Any) -> Any:
+    """Properties as plain JSON, within a budget: YAML aliases let a few hundred bytes name the same list
+    millions of times, so every repeat is counted and what is over the budget is cut off."""
+    left = [MAX_PROPERTY_SIZE]
+
+    def walk(v: Any, depth: int) -> Any:
+        left[0] -= 1
+        if left[0] <= 0:
+            return "…"
+        if isinstance(v, (dict, list, tuple, set)):
+            if depth > 6:
+                return "…"
+            if isinstance(v, dict):
+                out: dict = {}
+                for k, x in v.items():
+                    if left[0] <= 0:
+                        break
+                    out[walk(str(k), depth + 1)] = walk(x, depth + 1)
+                return out
+            items = []
+            for x in v:
+                if left[0] <= 0:
+                    break
+                items.append(walk(x, depth + 1))
+            return items
+        if isinstance(v, (datetime, date)):
+            return v.isoformat()
+        if v is None or isinstance(v, (bool, int, float)):
+            return v
+        text = str(v)[:max(left[0], 1)]
+        left[0] -= len(text)
+        return text
+
+    return walk(value, 0)
 
 
 def slug(text: str) -> str:
@@ -468,22 +516,22 @@ class Renderer:
 
     LIST_RE = re.compile(r"^( *)([-*+]|\d{1,9}[.)])(?: +(.*))?$")
     HR_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *$")
-    TABLE_SEP_RE = re.compile(r"^ *\|? *:?-{2,}:? *(\| *:?-{2,}:? *)*\|? *$")
+    TABLE_SEP_RE = re.compile(r"^ *(\| *)?:?-{2,}:? *(\| *:?-{2,}:? *)*(\| *)?$")
     INLINE_RE = re.compile(
-        r"(?P<code>`+)(?P<codev>.+?)(?P=code)"
+        r"(?<!\x60)(?P<code>\x60+)(?!\x60)(?P<codev>.{1,4000}?)(?<!\x60)(?P=code)(?!\x60)"
         r"|(?P<embed>!\[\[(?P<embedv>[^\[\]\n]+?)\]\])"
-        r"|(?P<img>!\[(?P<imgalt>[^\]\n]*)\]\((?P<imgsrc>[^)\s]+)(?:\s+\"[^\"]*\")?\))"
+        r"|(?P<img>!\[(?P<imgalt>[^\[\]\n]*)\]\((?P<imgsrc>[^)\s]+)(?:\s+\"[^\"]*\")?\))"
         r"|(?P<wl>\[\[(?P<wlv>[^\[\]\n]+?)\]\])"
-        r"|(?P<link>\[(?P<linktext>[^\]\n]+)\]\((?P<linkhref>[^)\s]+)(?:\s+\"[^\"]*\")?\))"
-        r"|(?P<auto><(?P<autov>https?://[^>\s]+)>)"
+        r"|(?P<link>\[(?P<linktext>[^\[\]\n]+)\]\((?P<linkhref>[^)\s]+)(?:\s+\"[^\"]*\")?\))"
+        r"|(?P<auto><(?P<autov>https?://[^<>\s]+)>)"
         r"|(?P<url>(?<![\w(<\"'])https?://[^\s<>()\[\]]+[^\s<>()\[\].,;:!?'\"])"
-        r"|(?P<bold>\*\*(?P<boldv>[^\s*](?:.*?[^\s*])?)\*\*|__(?P<boldv2>[^\s_](?:.*?[^\s_])?)__)"
+        r"|(?P<bold>\*\*(?P<boldv>[^\s*](?:(?:(?!\*\*).)*?[^\s*])?)\*\*|__(?P<boldv2>[^\s_](?:(?:(?!__).)*?[^\s_])?)__)"
         r"|(?P<strike>~~(?P<strikev>.+?)~~)"
         r"|(?P<mark>==(?P<markv>[^=\n]+?)==)"
         r"|(?P<ital>\*(?P<italv>[^\s*](?:[^*]*?[^\s*])?)\*|(?<![\w])_(?P<italv2>[^\s_](?:[^_]*?[^\s_])?)_(?![\w]))"
         r"|(?P<tag>(?<![\w&#/])#(?P<tagv>[A-Za-z_][\w/-]*))"
         r"|(?P<math>(?<![\\$])\$(?P<mathv>[^$\s](?:[^$\n]*?[^$\s])?)\$(?!\d))"
-        r"|(?P<brk>\\\n| {2,}\n|\n)"
+        r"|(?P<brk>\\\n|(?<! ) {2,}\n|\n)"
         r"|(?P<esc>\\(?P<escv>[\\`*_{}\[\]()#+\-.!|=~<>$]))")
 
     def __init__(self, vault: Vault, source: str, names: Optional[dict] = None):
@@ -521,9 +569,13 @@ class Renderer:
                 out.append({"t": "code", "lang": "math", "text": "\n".join(body)})
                 i += 1
                 continue
-            m = re.match(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$", line)
+            m = re.match(r"^ {0,3}(#{1,6})\s(.*)$", line)
             if m:
-                out.append({"t": "h", "level": len(m.group(1)), "id": slug(m.group(2)), "c": self.inline(m.group(2))})
+                title = m.group(2).strip()
+                bare = title.rstrip("#")
+                if not bare or bare[-1].isspace():   # closing #s need a space before them: "C#" keeps its own
+                    title = bare.rstrip()
+                out.append({"t": "h", "level": len(m.group(1)), "id": slug(title), "c": self.inline(title)})
                 i += 1
                 continue
             if self.HR_RE.match(line):
@@ -717,6 +769,8 @@ class Renderer:
 
     def _image(self, src: str, alt: str) -> dict:
         if _external(src):  # remote images are not fetched: shown as a link instead
+            if src.split(":", 1)[0].lower() not in LINK_SCHEMES:
+                return {"t": "text", "v": alt or src}
             return {"t": "link", "href": src, "c": [{"t": "text", "v": alt or src}]}
         path = self.vault.link_target(urllib.parse.unquote(src), self.source, self.names, relative=True)
         width = int(alt.rsplit("|", 1)[1]) if re.match(r"^.*\|\d{1,4}$", alt) else None
@@ -729,7 +783,7 @@ class Renderer:
                 return {"t": "wikilink", "path": self.source, "anchor": slug(urllib.parse.unquote(href[1:])),
                         "missing": False, "c": content}
             scheme = href.split(":", 1)[0].lower()
-            if scheme not in ("http", "https", "mailto", "obsidian"):
+            if scheme not in LINK_SCHEMES:
                 return {"t": "text", "v": label}
             return {"t": "link", "href": href, "c": content}
         target, _, anchor = href.partition("#")
