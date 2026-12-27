@@ -93,7 +93,10 @@ export function secureStyles(container, scope, Sheet) {
       if (name === 'style') {
         renameFonts(el.style, aliases)
         if (!clean(el.style)) el.removeAttribute(name)
-      } else if (/^(?:src|srcset|poster|data|background|(?:xlink:)?href)$/i.test(name) && el.localName !== 'a') {
+      } else if (/^(?:image)?srcset$/i.test(name)) {
+        // A list of candidates cannot be judged by how it starts, and docx-preview writes none.
+        el.removeAttribute(name)
+      } else if (/^(?:src|poster|data|background|(?:xlink:)?href)$/i.test(name) && el.localName !== 'a') {
         if (!/^(?:data:|blob:|#)/i.test(value.trim())) el.removeAttribute(name)
       } else if (!localOnly(value)) {
         el.removeAttribute(name)

@@ -67,3 +67,15 @@ test('a note link opens web and email links, copies Obsidian links and ignores t
     assert.equal(noteLink(bad), null, bad)
   }
 })
+
+test('a source list is dropped whole, so a local first candidate cannot carry a remote one', () => {
+  const removed = []
+  const img = {
+    localName: 'img',
+    attributes: [{ name: 'srcset', value: 'data:image/png;base64,AA== 1x, https://example.com/x 2x' },
+      { name: 'imagesrcset', value: 'blob:app/1 1x, //example.com/y 2x' }, { name: 'src', value: 'blob:app/1' }],
+    removeAttribute: name => removed.push(name)
+  }
+  secureStyles({ querySelectorAll: q => (q === 'style' ? [] : [img]) }, '.adr-doc')
+  assert.deepEqual(removed, ['srcset', 'imagesrcset'])
+})

@@ -33650,7 +33650,9 @@ function secureStyles(container, scope, Sheet) {
       if (name === "style") {
         renameFonts(el2.style, aliases);
         if (!clean(el2.style)) el2.removeAttribute(name);
-      } else if (/^(?:src|srcset|poster|data|background|(?:xlink:)?href)$/i.test(name) && el2.localName !== "a") {
+      } else if (/^(?:image)?srcset$/i.test(name)) {
+        el2.removeAttribute(name);
+      } else if (/^(?:src|poster|data|background|(?:xlink:)?href)$/i.test(name) && el2.localName !== "a") {
         if (!/^(?:data:|blob:|#)/i.test(value.trim())) el2.removeAttribute(name);
       } else if (!localOnly(value)) {
         el2.removeAttribute(name);
