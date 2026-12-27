@@ -23,8 +23,12 @@ import {
 // Document renderers, pinned in package.json and bundled into desktop/plugin.js by scripts/build-preview.mjs.
 import { renderAsync as renderDocx } from 'docx-preview'
 import * as XLSX from 'xlsx'
-import { secureLinks } from './doclinks.mjs'
+import { noteLink, secureLinks } from './doclinks.mjs'
+import { secureStyles } from './docsafe.mjs'
 import { pdfSession } from './pdfsession.mjs'
+import { decoderFactory } from './pdfdecoders.mjs'
+import openjpegWasm from 'pdfjs-dist/wasm/openjpeg.wasm'
+import jbig2Wasm from 'pdfjs-dist/wasm/jbig2.wasm'
 import { editLocation, settingsDraft, settingsPatch, shouldActivate, stabilizeLocations } from './settings.mjs'
 import { getDocument as getPdf } from 'pdfjs-dist/build/pdf.min.mjs'
 import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs'
@@ -45,6 +49,7 @@ const PREVIEWABLE = /\.(docx|xlsx|pdf)$/i
 const TEXTUAL = /\.(md|markdown|txt|text|ya?ml|json|jsonc|csv|tsv|ini|toml|conf|cfg|log|xml|html?|css|m?js|ts|py|sh|env\.example)$/i
 const NOTE = /\.md$/i
 const MAX_PDF_PAGES = 60
+const PDF_DECODERS = decoderFactory({ 'openjpeg.wasm': openjpegWasm, 'jbig2.wasm': jbig2Wasm })
 // Canvas pixels for all pages of one PDF, so zooming in cannot exhaust memory.
 const PDF_PIXELS = 256e6
 const MAX_PREVIEW_SHEETS = 32
@@ -302,7 +307,12 @@ function okOrThrow(res) {
 
 const query = params => new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null)).toString()
 const get = (ctx, path, params) => ctx.rest(`${path}?${query(params)}`).then(unwrap)
-const post = (ctx, path, body) => ctx.rest(path, { method: 'POST', body }).then(okOrThrow)
+// Desktop gives up on a request after 30 seconds. An upload, or a copy or move on a slow share, can run longer
+// and would be reported as failed while the backend finishes it.
+const SLOW_MS = 10 * 60 * 1000
+const SLOW_POSTS = new Set(['/upload', '/copy', '/move', '/delete', '/restore', '/purge'])
+const post = (ctx, path, body) => ctx.rest(path,
+  { method: 'POST', body, ...(SLOW_POSTS.has(path) ? { timeoutMs: SLOW_MS } : {}) }).then(okOrThrow)
 const joinRel = (folder, name) => (folder ? `${folder}/${name}` : name)
 const parentOf = rel => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')
 const leafOf = rel => rel.split('/').pop()
@@ -394,7 +404,7 @@ function actions(ctx) {
       const ok = await ctx.os.writeClipboard(text)
       host.notify({ kind: ok ? 'info' : 'error', message: ok ? `Copied ${text}` : 'Could not copy to the clipboard' })
     },
-    insert: abs => insertPath(ctx, abs)
+    insert: abs => leaveEdits(() => insertPath(ctx, abs))   // it leaves this page
   }
 }
 
@@ -481,10 +491,12 @@ function Dialog({ dlg }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const input = useRef(null)
+  const box = useRef(null)
   const close = () => { if (!busy && currentDialog === dlg) { currentDialog = null; $dialog.set(null) } }
   useEffect(() => {
     const el = input.current
-    if (!el) return
+    // Take the focus either way, so typing does not reach the editor behind the dialog.
+    if (!el) { box.current?.focus(); return }
     el.focus()
     const dot = dlg.select === 'stem' ? el.value.lastIndexOf('.') : -1
     el.setSelectionRange(0, dot > 0 ? dot : el.value.length)
@@ -505,7 +517,7 @@ function Dialog({ dlg }) {
   }
   const primary = buttons.find(b => b.primary)
   return jsx('div', { className: 'adr-modal-bg', onPointerDown: ev => { if (ev.target === ev.currentTarget) close() },
-    children: jsxs('div', { className: 'adr-modal', role: 'dialog', 'aria-modal': true, 'aria-label': dlg.title,
+    children: jsxs('div', { className: 'adr-modal', ref: box, tabIndex: -1, role: 'dialog', 'aria-modal': true, 'aria-label': dlg.title,
       'data-wide': Boolean(dlg.wide), onKeyDown: ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close() } },
       children: [
         jsx('h3', { children: dlg.title }),
@@ -528,6 +540,14 @@ function openDialog(dlg) {
 }
 
 const CANCEL = { label: 'Cancel', variant: 'ghost' }
+
+// The file whose editor holds edits that are not saved. Anything that would close that editor asks first.
+let unsaved = null
+function leaveEdits(then) {
+  if (!unsaved) return then()
+  return openDialog({ title: 'Discard your changes?', message: `${unsaved} has edits that are not saved.`,
+    buttons: [{ label: 'Keep editing', variant: 'ghost' }, { label: 'Discard', danger: true, run: () => { unsaved = null; then() } }] })
+}
 
 // --------------------------------------------------------------------------- the viewer beside the browsers
 
@@ -592,7 +612,7 @@ function Viewer({ ctx, item: first, drive, onClose, view }) {
   const item = stack[stack.length - 1]
   const nav = {
     open: next => setStack(s => [...s, next]),
-    back: stack.length > 1 ? () => setStack(s => s.slice(0, -1)) : null
+    back: stack.length > 1 ? () => leaveEdits(() => setStack(s => s.slice(0, -1))) : null
   }
   const props = { ctx, item, drive, nav, onClose, view }
   const key = `${stack.length}:${item.rel}:${item.edit ? 'e' : ''}`
@@ -621,7 +641,7 @@ function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
     setState({ loading: true })
     setOpen(null)
     ;(async () => {
-      const raw = unwrap(await ctx.rest(`/preview?${query({ root: item.root, path: item.rel })}`))
+      const raw = unwrap(await ctx.rest(`/preview?${query({ root: item.root, path: item.rel })}`, { timeoutMs: SLOW_MS }))
       if (cancelled) return
       if (!raw?.content || typeof raw.content !== 'string') throw new Error('invalid preview response')
       const binary = atob(raw.content)
@@ -630,7 +650,7 @@ function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdfWorker
       // pdf.js takes the bytes over, so the size is read first.
       const size = bytes.length
-      session = pdfSession(getPdf, { data: bytes, useSystemFonts: true })
+      session = pdfSession(getPdf, { data: bytes, useSystemFonts: true, BinaryDataFactory: PDF_DECODERS })
       const doc = await session.document
       if (!cancelled) setOpen({ session, doc, size })
     })().catch(e => { if (!cancelled) setState({ loading: false, error: String(e?.message || e) }) })
@@ -706,6 +726,11 @@ function TextView({ ctx, item, drive, nav, onClose, view }) {
   }, [ctx, item.root, item.rel])
   useEffect(() => { void load().then(d => { if (d && item.edit && d.editable) setDraft(d.text) }) }, [load, item.edit])
   const dirty = draft !== null && data !== null && draft !== data.text
+  useEffect(() => {
+    if (!dirty) return undefined
+    unsaved = item.name
+    return () => { unsaved = null }
+  }, [dirty, item.name])
 
   const conflict = diff => openDialog({ title: `${item.name} changed on disk`, wide: true, diff,
     message: 'It changed after you opened it, so nothing was saved. The diff is the file on disk now against your text.',
@@ -715,15 +740,20 @@ function TextView({ ctx, item, drive, nav, onClose, view }) {
       { label: 'Load the disk version', primary: true, run: async () => { const d = await load(); if (d) setDraft(d.text) } }
     ] })
   const write = async () => {
+    setSaving(true)   // the box is read-only until the saved text is back
     try {
       const res = await post(ctx, '/save', { root: item.root, path: item.rel, content: draft, base: data.sha256 })
-      setData(d => ({ ...d, text: draft, sha256: res.sha256, size: res.size }))
+      // The config drive answers with the saved file masked afresh: the old __hidden_N__ numbers no longer apply.
+      if (res.text !== undefined) setDraft(current => (current === null ? null : res.text))
+      setData(d => ({ ...d, text: res.text ?? draft, hidden: res.hidden ?? d.hidden, sha256: res.sha256, size: res.size }))
       setBanner(null)
       host.notify({ kind: 'info', message: `Saved ${item.name}` })
       changed()
     } catch (e) {
       if (e.code === 'conflict') conflict(e.diff)
       else throw e
+    } finally {
+      setSaving(false)
     }
   }
   const save = async () => {
@@ -748,7 +778,7 @@ function TextView({ ctx, item, drive, nav, onClose, view }) {
   }
   const discard = then => (dirty
     ? openDialog({ title: 'Discard your changes?', message: `${item.name} has edits that are not saved.`,
-      buttons: [{ label: 'Keep editing', variant: 'ghost' }, { label: 'Discard', danger: true, run: () => then() }] })
+      buttons: [{ label: 'Keep editing', variant: 'ghost' }, { label: 'Discard', danger: true, run: () => { unsaved = null; then() } }] })
     : then())
   const onKeyDown = ev => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); void save() }
@@ -781,7 +811,7 @@ function TextView({ ctx, item, drive, nav, onClose, view }) {
         `${data.hidden} secret value${data.hidden === 1 ? ' is' : 's are'} hidden as __hidden_N__. Leave a placeholder as it is to keep its value, or type a new value to replace it.` }),
       banner && jsx('div', { role: 'alert', className: 'adr-banner', 'data-kind': banner.kind, children: banner.text }),
       editing
-        ? jsx('textarea', { className: 'adr-editor', value: draft, spellCheck: false, 'aria-label': `Edit ${item.name}`,
+        ? jsx('textarea', { className: 'adr-editor', value: draft, readOnly: saving, spellCheck: false, 'aria-label': `Edit ${item.name}`,
           onChange: ev => setDraft(ev.target.value), onKeyDown, autoFocus: true })
         : jsx('pre', { className: 'adr-text', children: data.text || ' ' })
     ] })
@@ -891,7 +921,7 @@ function Properties({ meta }) {
 }
 
 /** A vault note rendered the way Advanced Vault renders it: properties, Markdown, wikilinks that open in place,
- *  embedded images, backlinks, Open in Obsidian. Edit opens the same file in the text editor on a write drive. */
+ *  embedded images, backlinks, an Obsidian link to copy. Edit opens the same file in the text editor on a write drive. */
 function NoteView({ ctx, item, drive, nav, onClose, view }) {
   const [state, setState] = useState(null)
   const top = useRef(null)
@@ -900,7 +930,11 @@ function NoteView({ ctx, item, drive, nav, onClose, view }) {
     root: item.root,
     note: (path, anchor) => nav.open({ root: item.root, rel: path, name: leafOf(path), anchor,
       abs: `${(drive?.root || '').replace(/\/$/, '')}/${path}` }),
-    external: url => { void ctx.os.openExternal(url).then(ok => { if (!ok) host.notify({ kind: 'info', message: url }) }) }
+    external: url => {
+      const kind = noteLink(url)
+      if (kind === 'open') void ctx.os.openExternal(url).then(ok => { if (!ok) host.notify({ kind: 'info', message: url }) })
+      else if (kind === 'copy') void actions(ctx).copy(url)
+    }
   }), [ctx, item.root, drive?.root])
   useEffect(() => {
     let cancelled = false
@@ -918,7 +952,7 @@ function NoteView({ ctx, item, drive, nav, onClose, view }) {
   const n = state?.note
   const tools = [
     n?.obsidian_url && jsx(Button, { size: 'sm', variant: 'ghost', title: n.obsidian_url, onClick: () => go.external(n.obsidian_url),
-      children: 'Open in Obsidian' }, 'o'),
+      children: 'Copy Obsidian link' }, 'o'),
     drive?.writable && jsx(Button, { size: 'sm', variant: 'outline', onClick: () => nav.open({ ...item, edit: true }), children: 'Edit' }, 'e')
   ]
   let body
@@ -1020,7 +1054,7 @@ function DocumentPreview({ ctx, item, nav, onClose, view }) {
     setError('')
     setSize(undefined)
     const q = `?root=${encodeURIComponent(item.root)}&path=${encodeURIComponent(item.rel)}`
-    ctx.rest(`/preview${q}`).then(res => {
+    ctx.rest(`/preview${q}`, { timeoutMs: SLOW_MS }).then(res => {
       const raw = unwrap(res)
       if (!raw?.content || typeof raw.content !== 'string') throw new Error('invalid preview response')
       const binary = atob(raw.content)
@@ -1065,6 +1099,7 @@ function DocumentPreview({ ctx, item, nav, onClose, view }) {
       renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true, renderAltChunks: false })
       .then(() => {
         if (cancelled) return
+        secureStyles(staging, '.adr-doc')
         secureLinks(staging, document.baseURI, url => {
           void ctx.os.openExternal(url).then(ok => { if (!ok) host.notify({ kind: 'info', message: url }) })
         })
@@ -1730,7 +1765,7 @@ function DrivePage({ ctx }) {
   const [preview, setPreviewRaw] = useState(null)
   // Each open gets a fresh viewer, so opening the same file again reloads it.
   const opened = useRef(0)
-  const setPreview = useCallback(item => setPreviewRaw(item ? { ...item, n: ++opened.current } : null), [])
+  const setPreview = useCallback(item => leaveEdits(() => setPreviewRaw(item ? { ...item, n: ++opened.current } : null)), [])
   const [collapsed, setCollapsedRaw] = useState(() => ctx.storage.get('collapsed', []))
   const [right, setRightRaw] = useState(() => ctx.storage.get('right', []))
   const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx)
@@ -1821,7 +1856,8 @@ function DrivePage({ ctx }) {
       : 'Click a drive to show only it; tick drives to stack them. Use an item’s icon or context menu to select it without opening. Drives set to write can be changed; deletes go to each drive\'s trash.' })
   ] })
 
-  const showViewer = preview && visible.some(d => d.key === preview.root)
+  // Hiding its drive closes a viewer, but never an editor with unsaved edits.
+  const showViewer = preview && (unsaved ? drives : visible).some(d => d.key === preview.root)
   return jsxs('div', { className: 'adr', style: { '--adr-list': layout.list / 100 }, children: [rail,
     jsxs('div', { className: 'adr-main', children: [
       jsx(LayoutControls, { layout, update: updateLayout }),

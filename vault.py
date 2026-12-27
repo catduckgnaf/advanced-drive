@@ -518,7 +518,7 @@ class Renderer:
     HR_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *$")
     TABLE_SEP_RE = re.compile(r"^ *(\| *)?:?-{2,}:? *(\| *:?-{2,}:? *)*(\| *)?$")
     INLINE_RE = re.compile(
-        r"(?<!`)(?P<code>`+)(?!`)(?P<codev>.{1,4000}?)(?<!`)(?P=code)(?!`)"
+        r"(?<!\x60)(?P<code>\x60+)(?!\x60)(?P<codev>.{1,4000}?)(?<!\x60)(?P=code)(?!\x60)"
         r"|(?P<embed>!\[\[(?P<embedv>[^\[\]\n]+?)\]\])"
         r"|(?P<img>!\[(?P<imgalt>[^\[\]\n]*)\]\((?P<imgsrc>[^)\s]+)(?:\s+\"[^\"]*\")?\))"
         r"|(?P<wl>\[\[(?P<wlv>[^\[\]\n]+?)\]\])"
