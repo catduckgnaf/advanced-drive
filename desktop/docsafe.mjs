@@ -25,8 +25,45 @@ function clean(style) {
 
 const declarations = style => (clean(style) ? style.cssText : '')
 
-/** The stylesheet text to use instead of `text`: only style and @font-face rules, the styles scoped to `scope`. */
-export function safeCss(text, scope, Sheet = globalThis.CSSStyleSheet) {
+// @font-face is document-wide whatever stylesheet holds it, so a file's "Arial" would become the app's Arial. Each
+// family a file declares is renamed, and the references inside the preview follow; the old name stays as fallback.
+const FAMILY = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^,"'()]+/g
+const familyKey = name => unescapeCss(name.trim().replace(/^(["'])([\s\S]*)\1$/, '$2')).toLowerCase()
+let renders = 0
+
+function renameFonts(style, aliases) {
+  if (!aliases?.size) return
+  for (const name of Array.from(style)) {
+    // docx-preview keeps the theme's fonts in --docx-*-font and refers to them with var().
+    if (name !== 'font-family' && !/^--docx-.*-font$/.test(name)) continue
+    const value = style.getPropertyValue(name)
+    const next = value.replace(FAMILY, (token, at) => {
+      const alias = value[at + token.length] !== '(' && aliases.get(familyKey(token))
+      return alias ? `${token.match(/^\s*/)[0]}"${alias}", ${token.trim()}` : token
+    })
+    if (next !== value) style.setProperty(name, next, style.getPropertyPriority(name))
+  }
+}
+
+/** The families the stylesheet texts declare with @font-face, each mapped to a name used by nothing else. */
+export function fontAliases(texts, Sheet = globalThis.CSSStyleSheet) {
+  const prefix = `adr-font-${++renders}-`
+  const aliases = new Map()
+  for (const text of texts) {
+    const sheet = new Sheet()
+    sheet.replaceSync(text)
+    for (const rule of sheet.cssRules) {
+      if (rule.constructor.name !== 'CSSFontFaceRule') continue
+      const key = familyKey(rule.style.getPropertyValue('font-family'))
+      if (key && !aliases.has(key)) aliases.set(key, prefix + aliases.size)
+    }
+  }
+  return aliases
+}
+
+/** The stylesheet text to use instead of `text`: only style and @font-face rules, the styles scoped to `scope` and
+ *  the font faces under their names in `aliases` (a face without one is dropped). */
+export function safeCss(text, scope, Sheet = globalThis.CSSStyleSheet, aliases = fontAliases([text], Sheet)) {
   const sheet = new Sheet()
   sheet.replaceSync(text)
   const styles = []
@@ -35,8 +72,12 @@ export function safeCss(text, scope, Sheet = globalThis.CSSStyleSheet) {
     const kind = rule.constructor.name
     if (kind === 'CSSStyleRule') {
       const selector = rule.selectorText.replace(/:root\b/g, ':scope')
+      renameFonts(rule.style, aliases)
       styles.push(`${selector} { ${declarations(rule.style)} }`)
     } else if (kind === 'CSSFontFaceRule') {
+      const alias = aliases.get(familyKey(rule.style.getPropertyValue('font-family')))
+      if (!alias) continue
+      rule.style.setProperty('font-family', `"${alias}"`)
       fonts.push(`@font-face { ${declarations(rule.style)} }`)
     }
   }
@@ -44,10 +85,13 @@ export function safeCss(text, scope, Sheet = globalThis.CSSStyleSheet) {
 }
 
 export function secureStyles(container, scope, Sheet) {
-  for (const style of container.querySelectorAll('style')) style.textContent = safeCss(style.textContent, scope, Sheet)
+  const sheets = Array.from(container.querySelectorAll('style'))
+  const aliases = fontAliases(sheets.map(style => style.textContent), Sheet)
+  for (const style of sheets) style.textContent = safeCss(style.textContent, scope, Sheet, aliases)
   for (const el of container.querySelectorAll('*')) {
     for (const { name, value } of Array.from(el.attributes)) {
       if (name === 'style') {
+        renameFonts(el.style, aliases)
         if (!clean(el.style)) el.removeAttribute(name)
       } else if (/^(?:src|srcset|poster|data|background|(?:xlink:)?href)$/i.test(name) && el.localName !== 'a') {
         if (!/^(?:data:|blob:|#)/i.test(value.trim())) el.removeAttribute(name)

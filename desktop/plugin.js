@@ -33589,7 +33589,36 @@ function clean(style) {
   return localOnly(style.cssText);
 }
 var declarations = (style) => clean(style) ? style.cssText : "";
-function safeCss(text, scope, Sheet = globalThis.CSSStyleSheet) {
+var FAMILY = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^,"'()]+/g;
+var familyKey = (name) => unescapeCss(name.trim().replace(/^(["'])([\s\S]*)\1$/, "$2")).toLowerCase();
+var renders = 0;
+function renameFonts(style, aliases) {
+  if (!aliases?.size) return;
+  for (const name of Array.from(style)) {
+    if (name !== "font-family" && !/^--docx-.*-font$/.test(name)) continue;
+    const value = style.getPropertyValue(name);
+    const next = value.replace(FAMILY, (token, at3) => {
+      const alias = value[at3 + token.length] !== "(" && aliases.get(familyKey(token));
+      return alias ? `${token.match(/^\s*/)[0]}"${alias}", ${token.trim()}` : token;
+    });
+    if (next !== value) style.setProperty(name, next, style.getPropertyPriority(name));
+  }
+}
+function fontAliases(texts, Sheet = globalThis.CSSStyleSheet) {
+  const prefix = `adr-font-${++renders}-`;
+  const aliases = /* @__PURE__ */ new Map();
+  for (const text of texts) {
+    const sheet = new Sheet();
+    sheet.replaceSync(text);
+    for (const rule of sheet.cssRules) {
+      if (rule.constructor.name !== "CSSFontFaceRule") continue;
+      const key = familyKey(rule.style.getPropertyValue("font-family"));
+      if (key && !aliases.has(key)) aliases.set(key, prefix + aliases.size);
+    }
+  }
+  return aliases;
+}
+function safeCss(text, scope, Sheet = globalThis.CSSStyleSheet, aliases = fontAliases([text], Sheet)) {
   const sheet = new Sheet();
   sheet.replaceSync(text);
   const styles = [];
@@ -33598,8 +33627,12 @@ function safeCss(text, scope, Sheet = globalThis.CSSStyleSheet) {
     const kind = rule.constructor.name;
     if (kind === "CSSStyleRule") {
       const selector = rule.selectorText.replace(/:root\b/g, ":scope");
+      renameFonts(rule.style, aliases);
       styles.push(`${selector} { ${declarations(rule.style)} }`);
     } else if (kind === "CSSFontFaceRule") {
+      const alias = aliases.get(familyKey(rule.style.getPropertyValue("font-family")));
+      if (!alias) continue;
+      rule.style.setProperty("font-family", `"${alias}"`);
       fonts.push(`@font-face { ${declarations(rule.style)} }`);
     }
   }
@@ -33609,10 +33642,13 @@ ${styles.join("\n")}
 }`;
 }
 function secureStyles(container, scope, Sheet) {
-  for (const style of container.querySelectorAll("style")) style.textContent = safeCss(style.textContent, scope, Sheet);
+  const sheets = Array.from(container.querySelectorAll("style"));
+  const aliases = fontAliases(sheets.map((style) => style.textContent), Sheet);
+  for (const style of sheets) style.textContent = safeCss(style.textContent, scope, Sheet, aliases);
   for (const el2 of container.querySelectorAll("*")) {
     for (const { name, value } of Array.from(el2.attributes)) {
       if (name === "style") {
+        renameFonts(el2.style, aliases);
         if (!clean(el2.style)) el2.removeAttribute(name);
       } else if (/^(?:src|srcset|poster|data|background|(?:xlink:)?href)$/i.test(name) && el2.localName !== "a") {
         if (!/^(?:data:|blob:|#)/i.test(value.trim())) el2.removeAttribute(name);
@@ -99384,7 +99420,8 @@ var CSS2 = `
 .adr-prev-head strong{flex:1;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .adr-prev-body{flex:1;min-height:0;overflow:auto}
 .adr-prev-body iframe{width:100%;height:100%;border:0;display:block}
-.adr-doc{padding:16px;background:var(--ui-bg-secondary)}
+/* contain: nothing positioned by a file's own styles can draw over the app */
+.adr-doc{padding:16px;background:var(--ui-bg-secondary);contain:paint}
 .adr-doc section.docx{background-color:var(--adr-page,#fff);color:var(--adr-ink,#000);box-shadow:0 0 0 1px var(--ui-stroke-secondary);margin-bottom:16px;padding:24px;min-width:0;overflow-x:auto}
 .adr-doc[data-dark=true] img{background:#fff}
 .adr-doc[data-recolored=true] *::before{color:inherit!important}

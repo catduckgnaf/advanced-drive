@@ -155,7 +155,8 @@ const CSS = `
 .adr-prev-head strong{flex:1;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .adr-prev-body{flex:1;min-height:0;overflow:auto}
 .adr-prev-body iframe{width:100%;height:100%;border:0;display:block}
-.adr-doc{padding:16px;background:var(--ui-bg-secondary)}
+/* contain: nothing positioned by a file's own styles can draw over the app */
+.adr-doc{padding:16px;background:var(--ui-bg-secondary);contain:paint}
 .adr-doc section.docx{background-color:var(--adr-page,#fff);color:var(--adr-ink,#000);box-shadow:0 0 0 1px var(--ui-stroke-secondary);margin-bottom:16px;padding:24px;min-width:0;overflow-x:auto}
 .adr-doc[data-dark=true] img{background:#fff}
 .adr-doc[data-recolored=true] *::before{color:inherit!important}

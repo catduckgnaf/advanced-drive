@@ -4,7 +4,7 @@
 
 Fixes found in a full review of 0.3.0.
 
-- **Word previews:** font names, list text and shape styles in a crafted file could add CSS to the whole app and fetch remote addresses. Styles from the file now stay inside the preview and load nothing from elsewhere.
+- **Word previews:** font names, list text and shape styles in a crafted file could add CSS to the whole app and fetch remote addresses. Styles from the file, embedded fonts included, now stay inside the preview, cannot draw over the app and load nothing from elsewhere.
 - **PDF previews:** JPEG 2000 and JBIG2 images, which most scans use, drew blank. Both decoders are now bundled.
 - **Unsaved edits** were dropped without asking when you opened another file, went Back or inserted a path in chat.
 - **Hermes config drive:** a second save after adding a secret could put one secret's value in another's place. `SOUL.md` opens again (read-only).
