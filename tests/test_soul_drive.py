@@ -95,3 +95,24 @@ def test_soul_refuses_hardlinks_and_profile_symlinks(tmp_path, monkeypatch):
         fsops.read_text(root.key, 'SOUL.md')
     with pytest.raises(core.DriveError):
         core.list_dir(root.key)
+
+
+def test_soul_drive_reads_a_home_below_a_linked_folder(tmp_path, monkeypatch):
+    real = tmp_path / 'real'
+    real.mkdir()
+    (tmp_path / 'link').symlink_to(real, target_is_directory=True)
+    active, _ = setup_profiles(tmp_path / 'link', monkeypatch)
+    monkeypatch.setattr(core, 'settings', lambda: {'roots': [{'type': 'hermes-soul', 'path': str(active)}]})
+    root = core.config()[0][0]
+    assert [e['name'] for e in core.list_dir(root.key)['entries']] == ['SOUL.md']
+    assert fsops.read_text(root.key, 'SOUL.md')['text'] == 'personality'
+
+
+def test_soul_location_on_a_linked_home_is_refused_up_front(tmp_path, monkeypatch):
+    active, _ = setup_profiles(tmp_path, monkeypatch)
+    active.rename(tmp_path / 'moved')
+    active.symlink_to(tmp_path / 'moved', target_is_directory=True)
+    with pytest.raises(core.DriveError, match='is a link'):
+        core.check_location({'type': 'hermes-soul', 'path': str(active)})
+    souls = [s['path'] for s in core.location_suggestions()['suggestions'] if s['type'] == 'hermes-soul']
+    assert str(active) not in souls

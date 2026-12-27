@@ -455,6 +455,8 @@ def check_location(item: Any) -> dict:
     root = find_root(roots, roots[0].key)
     if not root.path.is_dir():
         raise DriveError(422, "the gateway path does not exist or is not a folder")
+    if root.kind == "hermes-soul" and root.path.is_symlink():
+        raise DriveError(422, "this profile's home is a link; a SOUL location does not follow it")
     return {"ok": True}
 
 

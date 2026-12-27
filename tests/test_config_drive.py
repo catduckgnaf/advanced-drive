@@ -456,3 +456,20 @@ def test_a_folder_inside_the_hermes_home_is_still_a_drive(home, monkeypatch):
         {"label": "Cron", "path": (home / "cron").as_posix()}]}}}}}
     monkeypatch.setattr(core, "_profile_config", lambda: conf)
     assert [e["name"] for e in core.list_dir("cron")["entries"]] == ["jobs.json"]
+
+
+def test_saving_twice_after_adding_a_secret_keeps_the_others(home):
+    (home / "config.yaml").write_text("old:\n  api_key: ORIGINAL\n")
+    opened = fsops.read_text(key(), "config.yaml")
+    draft = "new:\n  api_key: ADDED\n" + opened["text"]
+    saved = fsops.save_text(key(), "config.yaml", draft, opened["sha256"])
+    assert "ADDED" not in saved["text"] and "ORIGINAL" not in saved["text"] and saved["hidden"] == 2
+    fsops.save_text(key(), "config.yaml", saved["text"] + "x: 1\n", saved["sha256"])
+    assert (home / "config.yaml").read_text() == "new:\n  api_key: ADDED\nold:\n  api_key: ORIGINAL\nx: 1\n"
+
+
+def test_soul_prose_opens_read_only(home):
+    text = "# Soul\n\nYou are helpful: always.\n\n## Rules\n- one: two\n  three\n"
+    (home / "SOUL.md").write_text(text)
+    found = fsops.read_text(key(), "SOUL.md")
+    assert found["text"] == text and not found["editable"] and found["hidden"] == 0

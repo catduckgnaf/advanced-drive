@@ -108,11 +108,12 @@ class Folder:
             if root.kind == "hermes-soul":
                 if not CAN_WRITE:
                     raise DriveError(501, "SOUL reading needs POSIX file APIs")
-                # Walk the configured path itself, never a realpath that may have
-                # been redirected by a symlink swap after root validation.
-                fd = os.open(root.path.anchor, _DIR | _NOFOLLOW)
+                # Links above the home are followed (/home is one on some systems); the home itself never is,
+                # so swapping it for a link after root validation reaches nothing.
+                home = Path(os.path.realpath(root.path.parent)) / root.path.name
+                fd = os.open(home.anchor, _DIR | _NOFOLLOW)
                 try:
-                    for component in root.path.parts[1:]:
+                    for component in home.parts[1:]:
                         nxt = os.open(component, _DIR | _NOFOLLOW, dir_fd=fd)
                         os.close(fd)
                         fd = nxt
@@ -350,7 +351,9 @@ def read_text(key: str, rel: Any) -> dict:
         from . import configdrive
         # A link to a generated file names that file's source, which says more than "a link".
         reason = configdrive.generated_note(_real_rel(root, target)) or reason or configdrive.generated_note(rel)
-        text, hidden = configdrive.mask(text, rel)
+        # SOUL.md is prose, not settings. A name that is, or leads to, a settings file is always masked.
+        if any(name.lower().endswith(configdrive.CONFIG_EXT) for name in (rel, _real_rel(root, target))):
+            text, hidden = configdrive.mask(text, rel)
     return {"root": root.key, "path": rel, "text": text, "sha256": sha256(raw), "size": st.st_size,
             "mtime": st.st_mtime, "editable": reason is None, "readonly_reason": reason, "hidden": hidden,
             "type": root.kind}
@@ -460,7 +463,13 @@ def save_text(key: str, rel: Any, text: Any, base: Optional[str] = None, create:
         finally:
             _unlink_quiet(folder, tmp)
         st = folder.lstat(name)
-    return {"ok": True, "path": rel, "sha256": sha256(data), "size": len(data), "mtime": st.st_mtime if st else None}
+    out = {"ok": True, "path": rel, "sha256": sha256(data), "size": len(data), "mtime": st.st_mtime if st else None}
+    if root.kind == "hermes-config" and not create:
+        # The saved file numbers its hidden values afresh: the editor has to continue from this text, or its old
+        # numbers would put another secret's value back on the next save.
+        from . import configdrive
+        out["text"], out["hidden"] = configdrive.mask(data.decode("utf-8"), rel)
+    return out
 
 
 def check_text(key: str, rel: Any, text: Any, base: Optional[str] = None) -> dict:

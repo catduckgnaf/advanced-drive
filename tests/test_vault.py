@@ -1,7 +1,9 @@
 """Vault drives. The first part is Advanced Vault's own reader tests, run unchanged against the ported reader
 (``vault.py``), so a vault drive renders the same notes Advanced Vault does. The rest checks the drive side."""
+import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -319,3 +321,51 @@ def test_vault_drive_defaults_to_wiki_path(vault_dir, monkeypatch):
     assert r.kind == "vault" and r.path.as_posix() == vault_dir.as_posix() and r.mode == "read"
     monkeypatch.setattr(drive, "active_wiki_path", lambda: "")
     assert drive.config()[0] == []
+
+
+# --------------------------------------------------------------------------- hostile notes
+
+class _NoLinks:
+    def link_target(self, *args, **kwargs):
+        return None
+
+
+@pytest.mark.parametrize("unit", ["`", "[", "![", "**a ", "__a ", "<http://", "```a\n"])
+def test_a_hostile_note_renders_in_bounded_time(unit):
+    text = "x " + unit * (100_000 // len(unit)) + " y"
+    start = time.monotonic()
+    core.Renderer(_NoLinks(), "a.md", {}).blocks(text)
+    core.raw_link_refs(text)
+    assert time.monotonic() - start < 3
+
+
+@pytest.mark.parametrize("text", ["# " + " " * 20_000 + "x", "a|b\n" + " " * 20_000 + "x",
+                                  "a|b\n|" + " " * 20_000 + "x"])
+def test_long_runs_of_spaces_render_in_bounded_time(text):
+    start = time.monotonic()
+    core.Renderer(_NoLinks(), "a.md", {}).blocks(text)
+    assert time.monotonic() - start < 2
+
+
+def test_headings_keep_a_hash_that_belongs_to_the_title():
+    blocks = core.Renderer(_NoLinks(), "a.md", {}).blocks("## Learning C#\n\n## Closed ##\n\n# ")
+    assert [b["c"][0]["v"] for b in blocks if b["c"]] == ["Learning C#", "Closed"]
+
+
+def test_properties_stay_small_when_yaml_aliases_repeat():
+    lines = ["a: &a [x, x, x, x, x, x, x, x, x, x]"]
+    lines += [f"{n}: &{n} [" + ", ".join([f"*{p}"] * 10) + "]" for p, n in zip("abcdefg", "bcdefgh")]
+    meta, _ = core.split_frontmatter("---\n" + "\n".join(lines) + "\n---\nbody\n")
+    assert len(json.dumps(meta)) < 1_000_000
+
+
+@pytest.mark.parametrize("src", ["file:///C:/Windows/System32/calc.exe", "C:/Windows/System32/calc.exe",
+                                 "javascript:alert", "smb://host/share/x.exe"])
+def test_an_image_never_links_to_a_file_or_program(src):
+    nodes = core.Renderer(_NoLinks(), "a.md", {}).inline(f"![look]({src})")
+    assert nodes == [{"t": "text", "v": "look"}]
+
+
+def test_a_web_image_is_still_shown_as_a_link():
+    nodes = core.Renderer(_NoLinks(), "a.md", {}).inline("![look](https://example.com/a.png)")
+    assert nodes[0]["t"] == "link" and nodes[0]["href"] == "https://example.com/a.png"
