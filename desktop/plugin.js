@@ -33687,10 +33687,14 @@ function pdfSession(getDocument2, params) {
 }
 
 // desktop/pdfimages.mjs
-var FORMATS = { JPXDecode: "JPEG 2000", JBIG2Decode: "JBIG2", CCITTFaxDecode: "fax (CCITT)" };
+var FORMATS = /* @__PURE__ */ new Map([["JPXDecode", "JPEG 2000"], ["JBIG2Decode", "JBIG2"], ["CCITTFaxDecode", "fax (CCITT)"]]);
+var NAME = /\/([^\0\t\n\f\r ()<>[\]{}/%]{9,42})(?![^\0\t\n\f\r ()<>[\]{}/%])/g;
 function undrawnFormats(binary) {
   const found = /* @__PURE__ */ new Set();
-  for (const [, name] of binary.matchAll(/\/(JPXDecode|JBIG2Decode|CCITTFaxDecode)(?![A-Za-z0-9])/g)) found.add(FORMATS[name]);
+  for (const [, raw] of binary.matchAll(NAME)) {
+    const name = raw.replace(/#([0-9A-Fa-f]{2})/g, (_3, hex2) => String.fromCharCode(parseInt(hex2, 16)));
+    if (FORMATS.has(name)) found.add(FORMATS.get(name));
+  }
   return [...found].sort();
 }
 function undrawnNote(formats, localPath) {
