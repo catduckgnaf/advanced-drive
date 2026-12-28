@@ -1,6 +1,7 @@
 // pdf.js draws JPEG 2000, JBIG2 and fax (CCITT) images only with compiled WebAssembly decoders. A listed plugin may
 // not ship compiled code (Nous plugin catalog rule 17), so this page has none and those images stay blank. This
-// finds them, so the viewer can say so instead of showing an empty page.
+// looks for them, so the viewer can say so. It is a hint, not a PDF parser: unusual, damaged or encrypted files can
+// be missed.
 
 const FORMATS = new Map([['JPXDecode', 'JPEG 2000'], ['JBIG2Decode', 'JBIG2'], ['CCITTFaxDecode', 'fax (CCITT)']])
 // The short names pdf.js also takes. Anything in a PDF may be called this, so they count only as a filter's value.
@@ -44,6 +45,7 @@ async function inflate(data, limit) {
 
 /** The compressed streams that can be page content, as binary strings. */
 function* contentStreams(binary) {
+  // ISO 32000-1, 7.3.8.1: "stream" is followed by CRLF or LF, never by a CR alone.
   const START = /stream\r?\n/g
   for (let match; (match = START.exec(binary));) {
     const start = START.lastIndex
