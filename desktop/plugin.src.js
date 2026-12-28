@@ -26,9 +26,7 @@ import * as XLSX from 'xlsx'
 import { noteLink, secureLinks } from './doclinks.mjs'
 import { secureStyles } from './docsafe.mjs'
 import { pdfSession } from './pdfsession.mjs'
-import { decoderFactory } from './pdfdecoders.mjs'
-import openjpegWasm from 'pdfjs-dist/wasm/openjpeg.wasm'
-import jbig2Wasm from 'pdfjs-dist/wasm/jbig2.wasm'
+import { undrawnFormats, undrawnNote } from './pdfimages.mjs'
 import { editLocation, settingsDraft, settingsPatch, shouldActivate, stabilizeLocations } from './settings.mjs'
 import { getDocument as getPdf } from 'pdfjs-dist/build/pdf.min.mjs'
 import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs'
@@ -49,7 +47,6 @@ const PREVIEWABLE = /\.(docx|xlsx|pdf)$/i
 const TEXTUAL = /\.(md|markdown|txt|text|ya?ml|json|jsonc|csv|tsv|ini|toml|conf|cfg|log|xml|html?|css|m?js|ts|py|sh|env\.example)$/i
 const NOTE = /\.md$/i
 const MAX_PDF_PAGES = 60
-const PDF_DECODERS = decoderFactory({ 'openjpeg.wasm': openjpegWasm, 'jbig2.wasm': jbig2Wasm })
 // Canvas pixels for all pages of one PDF, so zooming in cannot exhaust memory.
 const PDF_PIXELS = 256e6
 const MAX_PREVIEW_SHEETS = 32
@@ -651,16 +648,18 @@ function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdfWorker
       // pdf.js takes the bytes over, so the size is read first.
       const size = bytes.length
-      session = pdfSession(getPdf, { data: bytes, useSystemFonts: true, BinaryDataFactory: PDF_DECODERS })
+      const undrawn = await undrawnFormats(binary)
+      if (cancelled) return
+      session = pdfSession(getPdf, { data: bytes, useSystemFonts: true, useWasm: false })
       const doc = await session.document
-      if (!cancelled) setOpen({ session, doc, size })
+      if (!cancelled) setOpen({ session, doc, size, undrawn })
     })().catch(e => { if (!cancelled) setState({ loading: false, error: String(e?.message || e) }) })
     return () => { cancelled = true; session?.close() }
   }, [ctx, item.root, item.rel])
   useEffect(() => {
     const box = pages.current
     if (!open || !box) return undefined
-    const { session, doc, size } = open
+    const { session, doc, size, undrawn } = open
     let cancelled = false
     ;(async () => {
       box.replaceChildren()
@@ -682,12 +681,13 @@ function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
         box.append(canvas)
         await session.draw(page, { canvasContext: canvas.getContext('2d'), canvas, viewport })
       }
-      if (!cancelled) setState({ loading: false, pages: doc.numPages, shown, size })
+      if (!cancelled) setState({ loading: false, pages: doc.numPages, shown, size, undrawn })
     })().catch(e => { if (!cancelled) setState({ loading: false, error: String(e?.message || e) }) })
     return () => { cancelled = true; session.cancel() }
   }, [open, zoom])
   const lp = toLocal(drive?.local, item.rel)
   const fallback = state.loading ? null : pdfFallback(state.error, state.pages || 0, lp)
+  const undrawn = state.loading || fallback ? null : undrawnNote(state.undrawn, lp)
   const tools = [jsx('button', { type: 'button', className: 'adr-tool', 'aria-pressed': invert,
     title: 'Show the pages with inverted colors', onClick: () => setInvert(v => !v), children: invert ? 'Normal colors' : 'Invert' }, 'i')]
   return jsx(Pane, { item, nav, onClose, view, pdf: true, size: state.size, tools, children: [
@@ -698,6 +698,12 @@ function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
         ? jsx('button', { type: 'button', className: 'adr-btn', onClick: () => act.open(fallback.target), children: 'Open on this computer' })
         : jsx('button', { type: 'button', className: 'adr-btn', onClick: () => act.copy(item.abs), children: 'Copy path' })
     ] }, 'f'),
+    undrawn && jsxs('div', { role: 'status', className: 'adr-note', children: [
+      jsx('p', { children: undrawn.message }),
+      undrawn.action === 'open'
+        ? jsx('button', { type: 'button', className: 'adr-btn', onClick: () => act.open(undrawn.target), children: 'Open on this computer' })
+        : jsx('button', { type: 'button', className: 'adr-btn', onClick: () => act.copy(item.abs), children: 'Copy path' })
+    ] }, 'u'),
     state.shown < state.pages && jsx('div', { role: 'status', className: 'adr-note',
       children: `Showing the first ${state.shown} of ${state.pages} pages.` }, 'c'),
     jsx('div', { ref: pages, className: 'adr-pdf', 'data-zoomed': zoom > 100, 'data-invert': invert, hidden: Boolean(fallback) }, 'p')

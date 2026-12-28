@@ -61,9 +61,9 @@ export function applySdkSurface(source) {
     }
     out = out.replace(patch.find, patch.replace)
   }
-  const left = surfaceFindings(out)
+  const left = [...surfaceFindings(out), ...compiledFindings(out)]
   if (left.length) {
-    throw new Error(`Desktop bundle still steps outside the plugin SDK surface: ${left.map((f) => `${f.rule} (line ${f.line})`).join('; ')}`)
+    throw new Error(`Desktop bundle breaks a plugin catalog rule: ${left.map((f) => `${f.rule} (line ${f.line})`).join('; ')}`)
   }
   return out
 }
@@ -79,6 +79,24 @@ const FORBIDDEN = [
   ['app DOM reach', /\.observe\(\s*document\.body\s*,\s*\{[^}]*\b(?:childList|subtree)\b/g],
   ['preview guest reach', /\b(?:querySelector(?:All)?|closest|getElementsByTagName|createElement)\(\s*[`'"]webview\b/g],
 ]
+
+// Catalog rule 17: no compiled code, also not as text inside JavaScript. Every long base64 string is decoded far
+// enough to read its file header.
+const COMPILED = [
+  ['WebAssembly', '0061736d'], ['ELF', '7f454c46'], ['Windows executable', '4d5a'],
+  ['Mach-O', 'cffaedfe'], ['Mach-O', 'cefaedfe'], ['Mach-O', 'feedfacf'], ['Mach-O', 'feedface'], ['Mach-O', 'cafebabe'],
+  ['zip archive', '504b0304'], ['gzip archive', '1f8b08'],
+]
+
+export function compiledFindings(source) {
+  const findings = []
+  for (const match of source.matchAll(/(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{200,}/g)) {
+    const head = Buffer.from(match[0].slice(0, 16), 'base64').toString('hex')
+    const kind = COMPILED.find(([, magic]) => head.startsWith(magic))
+    if (kind) findings.push({ rule: `compiled code: ${kind[0]}`, line: source.slice(0, match.index).split('\n').length })
+  }
+  return findings
+}
 
 export function surfaceFindings(source) {
   const findings = []

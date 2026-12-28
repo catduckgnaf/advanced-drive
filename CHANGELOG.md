@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+
+- **PDF previews:** the compiled JPEG 2000 and JBIG2 decoders added in 0.3.1 are removed, because the Hermes plugin catalog does not accept compiled code. JPEG 2000, JBIG2 and fax (CCITT) images, which many scanned PDFs use, are not drawn. When the viewer finds one of these formats it now says so and offers the original. Unusual, damaged or encrypted files can be missed.
+- The build fails if compiled code gets into the page's bundle.
+
 ## 0.3.1
 
 Fixes found in a full review of 0.3.0.
