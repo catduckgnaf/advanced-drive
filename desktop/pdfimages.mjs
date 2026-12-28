@@ -2,13 +2,20 @@
 // not ship compiled code (Nous plugin catalog rule 17), so this page has none and those images stay blank. This
 // finds them, so the viewer can say so instead of showing an empty page.
 
-const FORMATS = { JPXDecode: 'JPEG 2000', JBIG2Decode: 'JBIG2', CCITTFaxDecode: 'fax (CCITT)' }
+const FORMATS = new Map([['JPXDecode', 'JPEG 2000'], ['JBIG2Decode', 'JBIG2'], ['CCITTFaxDecode', 'fax (CCITT)']])
+
+// A whole PDF name as long as a filter name above can be: 9 characters plain, 14 characters written as #XX.
+const NAME = /\/([^\0\t\n\f\r ()<>[\]{}/%]{9,42})(?![^\0\t\n\f\r ()<>[\]{}/%])/g
 
 /** The image formats named in a PDF (its bytes as a binary string) that this page cannot draw. An image's
  *  dictionary is never inside a compressed object stream, so its filter name is readable in the file itself. */
 export function undrawnFormats(binary) {
   const found = new Set()
-  for (const [, name] of binary.matchAll(/\/(JPXDecode|JBIG2Decode|CCITTFaxDecode)(?![A-Za-z0-9])/g)) found.add(FORMATS[name])
+  for (const [, raw] of binary.matchAll(NAME)) {
+    // Any character of a name may be written as # and two hex digits.
+    const name = raw.replace(/#([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    if (FORMATS.has(name)) found.add(FORMATS.get(name))
+  }
   return [...found].sort()
 }
 

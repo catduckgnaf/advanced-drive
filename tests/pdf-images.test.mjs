@@ -14,6 +14,13 @@ test('a PDF with images the page cannot draw is recognized', () => {
   assert.deepEqual(undrawnFormats('<</Filter/DCTDecode>> /JPXDecoder JBIG2Decode'), [])
 })
 
+test('a filter name spelled with #XX escapes is recognized', () => {
+  assert.deepEqual(undrawnFormats('<</Filter/JPX#44ecode/Length 9>>'), ['JPEG 2000'])
+  assert.deepEqual(undrawnFormats('<</Filter[/#4a#42#49#47#32#44#65#63#6F#64#65]>> /CCITTFax#44ecode'),
+    ['JBIG2', 'fax (CCITT)'])
+  assert.deepEqual(undrawnFormats('/JPXDecode#41 /JPX#4Gecode /JPX#2344ecode /constructor'), [])
+})
+
 test('the note names the formats and offers the original', () => {
   assert.equal(undrawnNote([], '/x.pdf'), null)
   assert.equal(undrawnNote(undefined, '/x.pdf'), null)
