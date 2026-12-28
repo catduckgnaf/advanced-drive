@@ -11,12 +11,12 @@ await build({
   format: 'esm',
   platform: 'browser',
   target: ['chrome120'],
-  loader: { '.wasm': 'binary' },
   external: ['@hermes/plugin-sdk', 'react', 'react/jsx-runtime'],
   legalComments: 'none',
   sourcemap: false,
   minify: false,
 })
-// Drop the bundled libraries' script-tag, string-eval and dynamic-import fallbacks (catalog rule 8).
+// Drop the bundled libraries' script-tag, string-eval and dynamic-import fallbacks (catalog rule 8),
+// and refuse compiled code in any form (rule 17).
 await writeFile(outfile, applySdkSurface(await readFile(outfile, 'utf8')))
 console.log('Built desktop/plugin.js with pinned local renderer dependencies')
