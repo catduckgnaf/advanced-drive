@@ -9599,7 +9599,7 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     dyn_len_2 = build_tree(h22, dyn_dmap, 30);
     return boff;
   }
-  function inflate(data, usz) {
+  function inflate2(data, usz) {
     if (data[0] == 3 && !(data[1] & 3)) {
       return [new_raw_buf(usz), 2];
     }
@@ -9681,7 +9681,7 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   }
   function _inflate(payload, usz) {
     var data = payload.slice(payload.l || 0);
-    var out = inflate(data, usz);
+    var out = inflate2(data, usz);
     payload.l += out[1];
     return out[0];
   }
@@ -33688,12 +33688,61 @@ function pdfSession(getDocument2, params) {
 
 // desktop/pdfimages.mjs
 var FORMATS = /* @__PURE__ */ new Map([["JPXDecode", "JPEG 2000"], ["JBIG2Decode", "JBIG2"], ["CCITTFaxDecode", "fax (CCITT)"]]);
-var NAME = /\/([^\0\t\n\f\r ()<>[\]{}/%]{9,42})(?![^\0\t\n\f\r ()<>[\]{}/%])/g;
-function undrawnFormats(binary) {
-  const found = /* @__PURE__ */ new Set();
-  for (const [, raw] of binary.matchAll(NAME)) {
-    const name = raw.replace(/#([0-9A-Fa-f]{2})/g, (_3, hex2) => String.fromCharCode(parseInt(hex2, 16)));
+var SHORT = /* @__PURE__ */ new Map([["JPX", "JPEG 2000"], ["CCF", "fax (CCITT)"]]);
+var FILTER_KEY = /\/F(?:ilter)?\s*(?:\[[^\]]*)?$/;
+var NAME = /\/([^\0\t\n\f\r ()<>[\]{}/%]{3,42})(?![^\0\t\n\f\r ()<>[\]{}/%])/g;
+var MAX_INFLATED = 32 * 1024 * 1024;
+var MAX_DICT = 4096;
+var plain = (text) => text.replace(/#([0-9A-Fa-f]{2})/g, (_3, hex2) => String.fromCharCode(parseInt(hex2, 16)));
+function scan(text, found) {
+  for (const { 1: raw, index } of text.matchAll(NAME)) {
+    const name = plain(raw);
     if (FORMATS.has(name)) found.add(FORMATS.get(name));
+    else if (SHORT.has(name) && FILTER_KEY.test(plain(text.slice(Math.max(0, index - 80), index)))) found.add(SHORT.get(name));
+  }
+}
+async function inflate(data, limit) {
+  const bytes = Uint8Array.from(data, (c3) => c3.charCodeAt(0));
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+  const decoder = new TextDecoder("latin1");
+  let text = "";
+  try {
+    while (text.length < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+  }
+  reader.cancel().catch(() => {
+  });
+  return text;
+}
+function* contentStreams(binary) {
+  const START = /stream\r?\n/g;
+  for (let match; match = START.exec(binary); ) {
+    const start = START.lastIndex;
+    const end = binary.indexOf("endstream", start);
+    if (end < 0) return;
+    START.lastIndex = end + "endstream".length;
+    const before = binary.slice(Math.max(0, match.index - MAX_DICT), match.index);
+    const dict = plain(before.slice(before.lastIndexOf("obj") + 3));
+    if (!/\/Fl(?:ateDecode)?(?![A-Za-z0-9])/.test(dict)) continue;
+    if (/\/Subtype\s*\/Image|\/Length1|\/Type\s*\/(?:ObjStm|XRef)/.test(dict)) continue;
+    const length = Number(dict.match(/\/Length\s+(\d+)(?!\s+\d+\s+R|\d)/)?.[1]);
+    const exact = length > 0 && /^\s*$/.test(binary.slice(start + length, end)) && start + length <= end;
+    yield exact ? binary.slice(start, start + length) : binary.slice(start, end).replace(/\r?\n$|\r$/, "");
+  }
+}
+async function undrawnFormats(binary) {
+  const found = /* @__PURE__ */ new Set();
+  scan(binary, found);
+  let left = MAX_INFLATED;
+  for (const data of contentStreams(binary)) {
+    if (left <= 0) break;
+    const text = await inflate(data, left);
+    left -= text.length;
+    scan(text, found);
   }
   return [...found].sort();
 }
@@ -99941,7 +99990,8 @@ function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
       for (let i3 = 0; i3 < binary.length; i3++) bytes[i3] = binary.charCodeAt(i3);
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdf_worker_min_exports;
       const size = bytes.length;
-      const undrawn2 = undrawnFormats(binary);
+      const undrawn2 = await undrawnFormats(binary);
+      if (cancelled) return;
       session = pdfSession(getDocument, { data: bytes, useSystemFonts: true, useWasm: false });
       const doc = await session.document;
       if (!cancelled) setOpen({ session, doc, size, undrawn: undrawn2 });
