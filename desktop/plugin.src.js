@@ -648,7 +648,8 @@ function PdfPreview({ ctx, item, drive, nav, onClose, view }) {
       if (!globalThis.pdfjsWorker) globalThis.pdfjsWorker = pdfWorker
       // pdf.js takes the bytes over, so the size is read first.
       const size = bytes.length
-      const undrawn = undrawnFormats(binary)
+      const undrawn = await undrawnFormats(binary)
+      if (cancelled) return
       session = pdfSession(getPdf, { data: bytes, useSystemFonts: true, useWasm: false })
       const doc = await session.document
       if (!cancelled) setOpen({ session, doc, size, undrawn })
