@@ -636,11 +636,12 @@ def move(key: str, rel: Any, to: Any) -> dict:
     check_name(dst_parts[-1])
     if dst_parts[:len(src_parts)] == src_parts:
         raise DriveError(400, "a folder cannot go inside itself")
-    with Folder(root, src_parts[:-1]) as src, Folder(root, dst_parts[:-1]) as dst:
+    with Folder(root, src_parts[:-1]) as src:
         st = _existing(src, src_parts[-1])
-        if src.mount_id != dst.mount_id:
-            raise DriveError(400, "moving between filesystems is not supported; copy the item, then move it to trash")
-        _place(src, src_parts[-1], dst, dst_parts[-1], _is_dir(st))
+        with Folder(root, dst_parts[:-1]) as dst:
+            if src.mount_id != dst.mount_id:
+                raise DriveError(400, "moving between filesystems is not supported; copy the item, then move it to trash")
+            _place(src, src_parts[-1], dst, dst_parts[-1], _is_dir(st))
     return {"ok": True, "path": "/".join(dst_parts)}
 
 
@@ -858,6 +859,7 @@ def trash_list(key: str) -> dict:
     if root.kind == "hermes-soul":
         return {"ok": True, "entries": [], "days": days, "writable": False}
     out: list[dict] = []
+    writable = False
     for mount_parts in _trash_roots(root):
         try:
             with Folder(root, mount_parts) as mount:
