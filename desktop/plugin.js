@@ -33814,7 +33814,7 @@ function stabilizeLocations(roots, keys2) {
 }
 function editLocation(original, changes2, platform) {
   const result = typeof original === "string" ? { path: original, mode: "read" } : original ? { ...original } : { mode: "read" };
-  for (const field of ["label", "path", "type", "mode"]) {
+  for (const field of ["label", "path", "type", "mode", "allow_mount_writes"]) {
     if (Object.hasOwn(changes2, field)) result[field] = changes2[field];
   }
   if (Object.hasOwn(changes2, "localPath")) {

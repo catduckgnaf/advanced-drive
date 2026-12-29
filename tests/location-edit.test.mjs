@@ -13,6 +13,12 @@ test('editing a location preserves its identity, ignore rules, unknown fields an
   assert.equal(original.local.windows[''], 'C:\\old')
 })
 
+test('editing a location persists its mounted filesystem write setting', () => {
+  const original = { key: 'stable', path: '/docs', mode: 'write' }
+  assert.deepEqual(editLocation(original, { allow_mount_writes: true }, 'linux'),
+    { ...original, allow_mount_writes: true })
+})
+
 test('editing a string local mapping preserves other platforms and clearing removes only this one', () => {
   const original = { path: '/docs', local: '/shared' }
   assert.deepEqual(editLocation(original, { localPath: '' }, 'linux').local,

@@ -63,7 +63,7 @@ export function editLocation(original, changes, platform) {
   const result = typeof original === 'string'
     ? { path: original, mode: 'read' }
     : original ? { ...original } : { mode: 'read' }
-  for (const field of ['label', 'path', 'type', 'mode']) {
+  for (const field of ['label', 'path', 'type', 'mode', 'allow_mount_writes']) {
     if (Object.hasOwn(changes, field)) result[field] = changes[field]
   }
   if (Object.hasOwn(changes, 'localPath')) {
