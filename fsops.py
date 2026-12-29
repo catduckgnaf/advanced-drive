@@ -855,8 +855,9 @@ def trash_list(key: str) -> dict:
     roots, _cap = core.config()
     root = core.find_root(roots, key)
     days = core.trash_days()
+    if root.kind == "hermes-soul":
+        return {"ok": True, "entries": [], "days": days, "writable": False}
     out: list[dict] = []
-    writable = False
     for mount_parts in _trash_roots(root):
         try:
             with Folder(root, mount_parts) as mount:
