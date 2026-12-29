@@ -99957,6 +99957,16 @@ function Pane({ item, nav, onClose, title, size, view, pdf, tools = [], children
     })
   ] });
 }
+function hermesMarkdownLine(line) {
+  const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+  if (heading) return { kind: "heading", level: heading[1].length, text: heading[2] };
+  if (!line.trim()) return { kind: "blank", text: "" };
+  const list = /^\s*[-*]\s+(.*)$/.exec(line);
+  if (list) return { kind: "list", text: list[1] };
+  const quote2 = /^>\s?(.*)$/.exec(line);
+  if (quote2) return { kind: "quote", text: quote2[1] };
+  return { kind: "paragraph", text: line };
+}
 function HermesFileView({ ctx, item, onClose, view }) {
   const [state, setState] = useState(null);
   useEffect(() => {
@@ -99973,7 +99983,8 @@ function HermesFileView({ ctx, item, onClose, view }) {
   const lines = (state?.text || "").split(/\r?\n/);
   const content = state?.error ? jsx("div", { role: "alert", className: "adr-note", children: `Could not open this file: ${state.error}` }) : !state ? jsx("div", { className: "adr-note", children: "Loading\u2026" }) : jsx("article", { className: "adn", children: lines.map((line, i3) => {
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
-    const text = heading ? heading[2] : line;
+    const parsed = hermesMarkdownLine(line);
+    const text = parsed.text;
     const inline = text.split(/(`[^`]*`|\*\*.*?\*\*)/g).map((part, n3) => part.startsWith("`") ? jsx("code", { children: part.slice(1, -1) }, n3) : part.startsWith("**") ? jsx("strong", { children: part.slice(2, -2) }, n3) : part);
     if (heading) return jsx(`h${heading[1].length}`, { children: inline }, i3);
     if (!line.trim()) return jsx("br", {}, i3);
