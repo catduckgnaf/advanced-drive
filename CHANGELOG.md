@@ -7,6 +7,7 @@
 - **Settings button:** ⚙ in the Drives header opens the plugin's settings.
 - **Hermes files:** read-only file panel, default visible; `hide_hermes_files` hides it without changing configured drives.
 - **Sidebar name** (`sidebar_name`): choose the name shown in the Hermes sidebar and on the page.
+- **Mounted filesystems:** optional per-drive `allow_mount_writes` lets a read/write drive change files beneath mounted folders. Off by default. Mount roots cannot be renamed, moved or deleted; cross-filesystem moves are refused; delete and restore use trash on the item's filesystem.
 - **Folders that take no writes** say why instead of showing buttons that fail: no permission for the gateway user, a link on the path, or another filesystem mounted there.
 
 ## 0.3.2

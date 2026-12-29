@@ -28,8 +28,10 @@ config_schema:
       default access below applies; only write drives change files), "type" ("files", the default; "vault" for an
       Obsidian vault, path defaulting to this profile's WIKI_PATH, with an optional "ignore" list; "hermes-config" for this profile's own YAML and JSON
       files, no path; "hermes-soul" for one Hermes profile's SOUL.md, path being that profile's home, always
-      read-only), a "key" (keeps the remembered folder across renames) and a "local" map of where the same
-      files appear on desktop computers, per OS: {"windows": {"": "\\\\server\\share"}, "macos": {"":
+      read-only), a "key" (keeps the remembered folder across renames), an optional "allow_mount_writes": true
+      (lets a write drive change items inside mounted filesystems beneath its folder; mounted folder roots cannot be
+      moved, renamed or deleted, deletes use trash on that filesystem, and cross-filesystem moves are refused), and a
+      "local" map of where the same files appear on desktop computers, per OS: {"windows": {"": "\\\\server\\share"}, "macos": {"":
       "/Volumes/share"}}. A "local" key is a subfolder prefix ("" = the whole drive; the longest match wins); it
       enables "Open on this computer" and "Show in Explorer/Finder". A bare path string also works.
     default: []
