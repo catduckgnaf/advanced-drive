@@ -127,7 +127,7 @@ plugins:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `roots` | `[]` | up to 12 drives, top to bottom. `path` is an absolute folder on the gateway host. `label` and `key` are optional (`key` keeps the remembered folder across renames). A bare path string also works. Invalid entries are skipped. |
-| `roots[].mode` | none | `write` lets the page change files on this drive; any other value is read-only. Without one the drive uses `default_mode`. Drives added on the page always get their own. |
+| `roots[].mode` | none | `write` lets the page change files on this drive; any other value, an empty one included, is read-only. Without the key the drive uses `default_mode`. Drives added on the page always get their own. |
 | `roots[].type` | `files` | `vault` for an Obsidian vault (path defaults to this profile's `WIKI_PATH`), `hermes-config` for this profile's own config files (no path), `hermes-soul` for one profile's `SOUL.md` (path is that profile's home; read-only). |
 | `roots[].ignore` | none | vault drives: fnmatch patterns to leave out (`raw`, `_archive`, `*.canvas`). |
 | `roots[].local` | none | where the same files appear on desktop computers, per OS (`windows`, `macos`, `linux`): a map of subfolder prefix to local path, `""` for the whole drive, longest prefix wins. An OS value can be a plain string (the whole drive); `local` itself can be a string (every OS). Enables Open on this computer and Show in Explorer/Finder. |

@@ -333,14 +333,12 @@ def active_wiki_path() -> str:
 
 
 def _mode(item: dict, kind: str, default_mode: Any) -> str:
-    """The access a drive really has. Its own ``mode`` always wins, and anything but ``write`` is ``read``. Only
-    a drive without one takes the default, and never the two kinds that show a profile's own files:
-    ``hermes-config`` needs its own ``mode: write`` and ``hermes-soul`` is always read-only."""
+    """The access a drive really has. Its own ``mode`` always wins, and anything but ``write``, an empty value
+    included, is ``read``. Only a drive without the key takes the default, and never the two kinds that show a
+    profile's own files: ``hermes-config`` needs its own ``mode: write`` and ``hermes-soul`` is always read-only."""
     if kind == "hermes-soul":
         return "read"
-    own = item.get("mode")
-    if own is None:
-        own = "read" if kind == "hermes-config" else default_mode
+    own = item.get("mode", "read" if kind == "hermes-config" else default_mode)
     return "write" if str(own).strip().lower() == "write" else "read"
 
 

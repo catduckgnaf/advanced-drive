@@ -91,10 +91,13 @@ def test_missing_mode_takes_writes_when_the_default_is_write(drives):
     assert (drives["ro"] / "New").is_dir()
 
 
-@pytest.mark.parametrize("mode", ["read", "rw", "", False])
-def test_any_mode_of_its_own_beats_a_write_default(mode):
-    (root,) = core.parse_roots([{"path": "/srv/a", "mode": mode}], "write")
-    assert root.mode == "read"
+@pytest.mark.parametrize("mode", ["read", "rw", "", False, None])
+def test_any_mode_of_its_own_beats_a_write_default(drives, mode):
+    settings_of(drives["conf"])["default_mode"] = "write"
+    settings_of(drives["conf"])["roots"][1]["mode"] = mode
+    assert core.config()[0][1].mode == "read"
+    assert status(fsops.make_folder, "ro", "must-not-exist") == 403
+    assert not (drives["ro"] / "must-not-exist").exists()
 
 
 def test_config_and_soul_drives_never_take_the_default(tmp_path, monkeypatch):
