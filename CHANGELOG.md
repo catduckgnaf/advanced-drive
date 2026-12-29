@@ -5,6 +5,7 @@
 - **Read/write switch:** the badge on each drive, in the list and in its header, now switches that drive. Turning write on asks first; going back to read-only does not.
 - **Default access** (`default_mode`): read-only or read/write for drives without their own `mode`. It ships as read-only, so nothing changes until you choose read/write and confirm. A drive's own `mode` always wins, `hermes-soul` drives stay read-only and a `hermes-config` drive still needs its own `mode: write`. With shared settings on, the root profile's value applies.
 - **Settings button:** ⚙ in the Drives header opens the plugin's settings.
+- **Hermes files:** read-only file panel, default visible; `hide_hermes_files` hides it without changing configured drives.
 - **Sidebar name** (`sidebar_name`): choose the name shown in the Hermes sidebar and on the page.
 - **Folders that take no writes** say why instead of showing buttons that fail: no permission for the gateway user, a link on the path, or another filesystem mounted there.
 

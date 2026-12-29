@@ -98,6 +98,16 @@ def save_settings(body: dict = Body(...)) -> dict:
     return _write(lambda: _core().save_settings(_s(body, "settings"), _s(body, "expected_roots")))
 
 
+@router.get("/hermes-files")
+def hermes_files() -> dict:
+    return _call(lambda: _core().hermes_files())
+
+
+@router.get("/hermes-file")
+def hermes_file(profile: str = Query(max_length=128), name: str = Query(max_length=64)) -> dict:
+    return _call(lambda: _core().read_hermes_file(profile, name))
+
+
 @router.get("/locations/suggestions")
 def location_suggestions() -> dict:
     return _call(lambda: _core().location_suggestions())
