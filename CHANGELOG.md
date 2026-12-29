@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3
 
 - **Read/write switch:** the badge on each drive, in the list and in its header, now switches that drive. Turning write on asks first; going back to read-only does not.
 - **Default access** (`default_mode`): read-only or read/write for drives without their own `mode`. It ships as read-only, so nothing changes until you choose read/write and confirm. A drive's own `mode` always wins, `hermes-soul` drives stay read-only and a `hermes-config` drive still needs its own `mode: write`. With shared settings on, the root profile's value applies.
