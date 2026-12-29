@@ -170,3 +170,121 @@ def test_move_between_mounts_is_refused_without_changing_source_or_target(drives
     assert status(fsops.move, "rw", "One/move.txt", "Two/move.txt") == 400
     assert item.read_text() == "keep"
     assert not (second / "move.txt").exists()
+
+
+def shared_mount(drives, monkeypatch, name="Share"):
+    mount = drives["rw"] / name
+    mount.mkdir(parents=True)
+    enable_mount_writes(drives)
+    fake_mount_id(monkeypatch, **{str(mount): 22})
+    return mount
+
+
+def test_malformed_trash_entries_do_not_hide_valid_ones(drives, monkeypatch):
+    mount = shared_mount(drives, monkeypatch)
+    (mount / "old.txt").write_text("recover me")
+    good = fsops.delete("rw", "Share/old.txt")["id"]
+    trash = mount / core.TRASH
+    later = int(time.time()) + 100
+    (trash / f"{later}-aaaaaaaaaaaa").mkdir()                       # no meta.json
+    (trash / f"{later}-bbbbbbbbbbbb").write_text("not a folder")
+    bad_date = trash / f"{later}-cccccccccccc"
+    bad_date.mkdir()
+    (bad_date / "meta.json").write_text('{"path": "x.txt", "deleted": "yesterday"}')
+    listed = {e["id"]: e for e in fsops.trash_list("rw")["entries"]}
+    assert listed[good]["path"] == "Share/old.txt"
+    assert not any(i.endswith(("aaaaaaaaaaaa", "bbbbbbbbbbbb")) for i in listed)
+
+
+@pytest.mark.parametrize("change", ["delete", "move"])
+def test_folder_holding_a_mount_is_not_deleted_or_moved(drives, monkeypatch, change):
+    mount = shared_mount(drives, monkeypatch, "Docs/Share")
+    (mount / "keep.txt").write_text("keep")
+    args = ("Docs",) if change == "delete" else ("Docs", "Renamed")
+    assert status(getattr(fsops, change), "rw", *args) == 400
+    assert (mount / "keep.txt").read_text() == "keep"
+
+
+def test_trash_inside_a_mount_is_not_an_ordinary_folder(drives, monkeypatch):
+    mount = shared_mount(drives, monkeypatch)
+    (mount / "old.txt").write_text("recover me")
+    out = fsops.delete("rw", "Share/old.txt")
+    trash = f"Share/{core.TRASH}"
+    assert status(fsops.move, "rw", trash, "Share/renamed") == 400
+    assert status(fsops.delete, "rw", f"{trash}/{out['id']}") == 400
+    assert status(fsops.make_folder, "rw", f"{trash}/New") == 400
+    assert status(core.list_dir, "rw", trash) == 404
+    assert core.TRASH not in [e["name"] for e in core.list_dir("rw", "Share", hidden=True)["entries"]]
+    assert (mount / core.TRASH / out["id"] / "item").read_text() == "recover me"
+
+
+def test_mounts_stacked_on_one_folder_list_each_deleted_item_once(drives, monkeypatch):
+    mount = shared_mount(drives, monkeypatch)
+    with open(core.MOUNTINFO, "a", encoding="utf-8") as table:
+        table.write(f"\n23 1 0:23 / {mount} rw - autofs systemd-1 rw")
+    (mount / "old.txt").write_text("recover me")
+    out = fsops.delete("rw", "Share/old.txt")
+    assert [e["id"] for e in fsops.trash_list("rw")["entries"]] == [out["id"]]
+
+
+def test_drives_sharing_a_mount_restore_to_the_same_place(drives, monkeypatch):
+    mount = shared_mount(drives, monkeypatch)
+    settings_of(drives["conf"])["roots"].append({"label": "Inner", "path": str(mount), "mode": "write"})
+    item = mount / "old.txt"
+    item.write_text("recover me")
+    out = fsops.delete("rw", "Share/old.txt")
+    assert [e["path"] for e in fsops.trash_list("inner")["entries"]] == ["old.txt"]
+    fsops.restore("inner", out["id"])
+    assert item.read_text() == "recover me"
+    out = fsops.delete("inner", "old.txt")
+    assert [e["path"] for e in fsops.trash_list("rw")["entries"]] == ["Share/old.txt"]
+    fsops.restore("rw", out["id"])
+    assert item.read_text() == "recover me"
+
+
+def test_separate_volume_without_its_own_mount_is_not_written(drives, monkeypatch):
+    """A nested btrfs subvolume has its own device but no mount entry, so its trash could not be found again."""
+    volume = drives["rw"] / "Volume"
+    volume.mkdir()
+    enable_mount_writes(drives)
+    inner, real_fstat = os.stat(volume), os.fstat
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if (st.st_ino, st.st_dev) == (inner.st_ino, inner.st_dev):
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1) + tuple(st)[3:])
+        return st
+    monkeypatch.setattr(fsops.os, "fstat", fstat)
+    assert status(fsops.make_folder, "rw", "Volume/New") == 400
+    assert not (volume / "New").exists()
+
+
+def test_same_device_bind_mount_keeps_working_with_setting_off(drives, monkeypatch):
+    bind = drives["rw"] / "Bind"
+    bind.mkdir()
+    fake_mount_id(monkeypatch, **{str(bind): 22})
+    fsops.make_folder("rw", "Bind/New")
+    out = fsops.delete("rw", "Bind/New")
+    assert (drives["rw"] / core.TRASH / out["id"] / "item").is_dir()
+    assert not (bind / core.TRASH).exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_existing_writable_trash_is_enough_when_the_top_folder_is_not(drives):
+    (drives["rw"] / "Docs").mkdir()
+    (drives["rw"] / "Docs" / "a.txt").write_text("a")
+    (drives["rw"] / core.TRASH).mkdir()
+    os.chmod(drives["rw"], 0o555)
+    try:
+        assert core.list_dir("rw", "Docs")["trash_reason"] is None
+        fsops.delete("rw", "Docs/a.txt")
+        assert fsops.trash_list("rw")["writable"] is True
+    finally:
+        os.chmod(drives["rw"], 0o755)
+
+
+@pytest.mark.parametrize("kind", ["hermes-config", "hermes-soul"])
+def test_hermes_drives_ignore_the_mount_setting(kind):
+    (root,) = core.parse_roots([{"label": "H", "path": "/srv/h", "type": kind, "mode": "write",
+                                 "allow_mount_writes": True}])
+    assert root.allow_mount_writes is False
