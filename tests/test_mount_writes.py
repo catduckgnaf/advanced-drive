@@ -62,6 +62,18 @@ def fake_mount_id(monkeypatch, **mounts):
     monkeypatch.setattr(fsops, "_mount_id", mount_id_for)
 
 
+def fake_device(monkeypatch, folder):
+    """``folder`` reports another device number, as the top of another filesystem does."""
+    inner, real_fstat = os.stat(folder), os.fstat
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if (st.st_ino, st.st_dev) == (inner.st_ino, inner.st_dev):
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1) + tuple(st)[3:])
+        return st
+    monkeypatch.setattr(fsops.os, "fstat", fstat)
+
+
 def test_mount_write_setting_is_off_by_default_and_only_applies_to_its_drive(drives):
     root = core.config()[0][0]
     assert root.allow_mount_writes is False
@@ -93,6 +105,7 @@ def test_mounted_folder_remains_read_only_when_setting_is_off(drives, monkeypatc
     mount.mkdir()
     (mount / "item.txt").write_text("keep")
     fake_mount_id(monkeypatch, **{str(mount): 22})
+    fake_device(monkeypatch, mount)
     assert status(fsops.make_folder, "rw", "Share/New") == 400
     assert (mount / "item.txt").read_text() == "keep"
 
@@ -247,14 +260,7 @@ def test_separate_volume_without_its_own_mount_is_not_written(drives, monkeypatc
     volume = drives["rw"] / "Volume"
     volume.mkdir()
     enable_mount_writes(drives)
-    inner, real_fstat = os.stat(volume), os.fstat
-
-    def fstat(fd):
-        st = real_fstat(fd)
-        if (st.st_ino, st.st_dev) == (inner.st_ino, inner.st_dev):
-            return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1) + tuple(st)[3:])
-        return st
-    monkeypatch.setattr(fsops.os, "fstat", fstat)
+    fake_device(monkeypatch, volume)
     assert status(fsops.make_folder, "rw", "Volume/New") == 400
     assert not (volume / "New").exists()
 
@@ -288,3 +294,29 @@ def test_hermes_drives_ignore_the_mount_setting(kind):
     (root,) = core.parse_roots([{"label": "H", "path": "/srv/h", "type": kind, "mode": "write",
                                  "allow_mount_writes": True}])
     assert root.allow_mount_writes is False
+
+
+def test_one_unreadable_mount_does_not_hide_the_others(drives, monkeypatch):
+    mount = shared_mount(drives, monkeypatch)
+    (mount / "old.txt").write_text("recover me")
+    out = fsops.delete("rw", "Share/old.txt")
+    real = fsops._trash
+
+    def trash(root, mount_parts, create=True):
+        if not mount_parts:
+            raise PermissionError(13, "Permission denied")
+        return real(root, mount_parts, create)
+    monkeypatch.setattr(fsops, "_trash", trash)
+    assert [e["id"] for e in fsops.trash_list("rw")["entries"]] == [out["id"]]
+    fsops.restore("rw", out["id"])
+    assert (mount / "old.txt").read_text() == "recover me"
+
+
+def test_restore_to_another_mount_is_refused_and_keeps_the_item(drives, monkeypatch):
+    mount = shared_mount(drives, monkeypatch)
+    (mount / "old.txt").write_text("recover me")
+    out = fsops.delete("rw", "Share/old.txt")
+    assert status(fsops.restore, "rw", out["id"], "old.txt") == 400
+    assert not (drives["rw"] / "old.txt").exists()
+    fsops.restore("rw", out["id"])
+    assert (mount / "old.txt").read_text() == "recover me"

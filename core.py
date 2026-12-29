@@ -389,7 +389,7 @@ def parse_roots(raw: Any, default_mode: Any = "read") -> list[Root]:
             ignore = re.split(r"[\n;]", ignore)
         ignore = tuple(str(p).strip().strip("/") for p in ignore if isinstance(p, (str, int)) and str(p).strip().strip("/"))
         roots.append(Root(key, label, Path(path), _parse_local(item.get("local"), i), mode, kind, ignore,
-                          item.get("allow_mount_writes") is True))
+                          item.get("allow_mount_writes") is True and kind in ("files", "vault")))
     return roots
 
 
@@ -619,12 +619,18 @@ def _inside(real_root: Path, target: Path) -> bool:
     return target == real_root or real_root in target.parents
 
 
+def in_trash(root: Root, parts) -> bool:
+    """Whether a path (as segments from the drive's top) is a trash folder or inside one. A drive that writes
+    inside mounts also has a trash at the top of each."""
+    return bool(parts) and (parts[0] == TRASH or (root.allow_mount_writes and TRASH in parts))
+
+
 def resolve(root: Root, rel: str) -> tuple[Path, str]:
     """The real folder for ``rel`` inside ``root``, and the cleaned ``rel``. Symlinks are followed and the
     result must still be inside the drive's real folder. The drive's trash and, on the Hermes config drive,
     anything that is not a listed config file are refused as if they were not there."""
     rel = clean_rel(rel)
-    if rel.split("/", 1)[0] == TRASH:
+    if in_trash(root, rel.split("/")):
         raise DriveError(404, "not found")
     if root.kind == "hermes-soul" and rel:
         if rel != "SOUL.md":
@@ -642,7 +648,7 @@ def resolve(root: Root, rel: str) -> tuple[Path, str]:
     target = Path(os.path.realpath(real_root / rel)) if rel else real_root
     if not _inside(real_root, target):
         raise DriveError(400, "outside the drive")
-    if target != real_root and target.relative_to(real_root).parts[0] == TRASH:
+    if in_trash(root, target.relative_to(real_root).parts):
         raise DriveError(404, "not found")   # nor through a link into the trash
     if root.kind == "hermes-config" and target != real_root and not _config_target_ok(real_root, target):
         # A visible name (config.yaml) may be a link to a hidden file (.env) inside the profile home.
@@ -672,7 +678,7 @@ def _shown(root: Root, rel: str, name: str, is_dir: bool) -> bool:
     """Whether a listing shows ``name`` in folder ``rel``: never the trash, on a vault drive nothing its
     ``ignore`` patterns name, on the Hermes config drive only config files and the folders that hold them."""
     child = f"{rel}/{name}" if rel else name
-    if not rel and name == TRASH:
+    if in_trash(root, child.split("/")):
         return False
     if root.kind == "hermes-soul":
         return not rel and name == "SOUL.md" and not is_dir
@@ -814,7 +820,7 @@ def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) 
     # Bound path resolution independently from recursion below the open folder.
     if len(start) > SEARCH_MAX_START_DEPTH:
         raise DriveError(400, "search start path too deep")
-    if start and start[0] == TRASH:
+    if in_trash(root, start):
         raise DriveError(404, "not found")
     for i, name in enumerate(start):
         if not configdrive._name_ok(name):
@@ -980,7 +986,7 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
             for e in it:
                 if not hidden and e.name.startswith("."):
                     continue
-                if not rel and e.name == TRASH:
+                if in_trash(root, [*rel.split("/"), e.name] if rel else [e.name]):
                     continue
                 link = None
                 try:
@@ -992,7 +998,7 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
                             link = "broken"
                         elif not _inside(real_root, Path(dest)):
                             link = "outside"
-                        elif Path(dest) != real_root and Path(dest).relative_to(real_root).parts[0] == TRASH:
+                        elif in_trash(root, Path(dest).relative_to(real_root).parts):
                             continue   # nor a link into the trash
                         elif root.kind == "hermes-config" and not _config_target_ok(real_root, Path(dest)):
                             continue   # a listed-looking name that leads to a hidden file is not shown

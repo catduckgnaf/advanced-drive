@@ -4,8 +4,8 @@ to the drive's trash and restore, upload, and saving text in place.
 Every operation is refused unless ``core`` resolves the drive's mode to ``write`` (its own ``mode``, else the
 ``default_mode`` setting); the page hiding a button is not the guard, this module is. Paths are cleaned like
 reads (no ``..``, no NUL), and then walked from the drive's real folder one segment at a time with ``O_NOFOLLOW`` directory descriptors: a write never passes through a symlink,
-inside the drive or out of it, and never into a folder on another filesystem (a mount point the drive does not
-own). The drive's trash folder is never a source or target of an ordinary operation.
+inside the drive or out of it, and into a filesystem mounted inside the drive only when that drive sets
+``allow_mount_writes``. A trash folder is never a source or target of an ordinary operation.
 
 No operation leaves a half-done state:
 
@@ -13,8 +13,8 @@ No operation leaves a half-done state:
 - A save carries the SHA-256 of the bytes the editor opened; a file that changed since is refused with a diff.
 - A new name is claimed first (an empty file or folder made with ``O_EXCL`` / ``mkdir``, which fails if the name
   exists) and the item is then renamed over that claim, so nothing is ever overwritten.
-- Delete is one rename into ``<drive>/.advanced-drive-trash/<id>/``, restore one rename back; entries older than
-  ``trash_days`` are purged.
+- Delete is one rename into ``.advanced-drive-trash/<id>/`` at the top of the drive, or of the mounted filesystem
+  that holds the item; restore is one rename back. Entries older than ``trash_days`` are purged.
 
 Writes need a POSIX gateway (``O_NOFOLLOW`` and ``dir_fd`` support). Without it every write is refused.
 """
@@ -52,7 +52,7 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _lock = threading.RLock()
 
 
-def _mount_id(fd: int) -> int:
+def _mount_id(fd: int) -> Optional[int]:
     """Linux mount identity for an open descriptor, including same-device bind mounts."""
     try:
         with open(f"/proc/self/fdinfo/{fd}", encoding="ascii", errors="replace") as info:
@@ -66,24 +66,19 @@ def _mount_id(fd: int) -> int:
     return None
 
 
-def _mount_points(root: Root) -> dict[int, list[str]]:
-    """Mount IDs below the configured drive, as relative paths. Read from the kernel table, not by statting mounts."""
-    points = {}
+def _mount_points(root: Root) -> list[list[str]]:
+    """Folders below the drive's top that are mount points, as path segments, each once (mounts can be stacked).
+    Read from the kernel table, not by statting mounts. Raises ``OSError`` where there is no such table."""
     base = Path(os.path.realpath(root.path))
-    try:
-        with open(core.MOUNTINFO, encoding="utf-8", errors="surrogateescape") as fh:
-            for line in fh:
-                fields = line.split()
-                if len(fields) < 6 or not fields[0].isdecimal():
-                    continue
-                raw = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
-                path = Path(raw)
-                if path == base or base in path.parents:
-                    rel = path.relative_to(base).parts
-                    points[int(fields[0])] = list(rel)
-    except OSError:
-        return {}
-    return points
+    points = set()
+    with open(core.MOUNTINFO, encoding="utf-8", errors="surrogateescape") as fh:
+        for line in fh:
+            fields = line.split(" ")
+            if len(fields) > 5:
+                path = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4]))
+                if base in path.parents:
+                    points.add(path.relative_to(base).parts)
+    return [list(parts) for parts in sorted(points)]
 
 
 class Conflict(DriveError):
@@ -107,12 +102,12 @@ def _writable(key: str) -> Root:
     return root
 
 
-def _parts(rel: Any, allow_root: bool = False) -> list[str]:
+def _parts(root: Root, rel: Any, allow_root: bool = False) -> list[str]:
     rel = core.clean_rel(rel)
     parts = rel.split("/") if rel else []
     if not parts and not allow_root:
         raise DriveError(400, "that is the drive itself")
-    if parts and parts[0] == core.TRASH:
+    if core.in_trash(root, parts):
         raise DriveError(400, "the trash is changed only through delete and restore")
     return parts
 
@@ -131,15 +126,17 @@ def check_name(name: Any) -> str:
 
 class Folder:
     """An open directory descriptor for a folder inside a drive, reached without following any symlink and
-    without leaving the drive's filesystem. Use as a context manager."""
+    without leaving the drive's filesystem unless the drive sets ``allow_mount_writes``. ``mount_id`` is None
+    unless mounts may be entered; ``mount_root_parts`` is the top of the filesystem reached, [] for the drive's
+    own. Use as a context manager."""
 
     def __init__(self, root: Root, parts: list[str], create: bool = False):
         self.root = root
         self.real_root = Path(os.path.realpath(root.path))
         self.parts = list(parts)
         self.fd = -1
-        self.mount_id = -1
-        self.mount_root_parts = []
+        self.mount_id: Optional[int] = None
+        self.mount_root_parts: list[str] = []
         try:
             if root.kind == "hermes-soul":
                 if not CAN_WRITE:
@@ -162,10 +159,8 @@ class Folder:
             raise DriveError(503, "the drive's folder is not reachable")
         try:
             self.dev = os.fstat(fd).st_dev
-            self.mount_id = _mount_id(fd)
-            if root.allow_mount_writes and self.mount_id is None:
-                raise DriveError(501, "mounted-folder writes need Linux mount identity support")
-            current_mount = self.mount_id
+            if root.allow_mount_writes:
+                self.mount_id = _mount_id(fd)   # None off Linux: mounts are then refused as with the setting off
             for depth, name in enumerate(self.parts):
                 try:
                     nxt = os.open(name, _DIR | _NOFOLLOW, dir_fd=fd)
@@ -178,18 +173,19 @@ class Folder:
                     if exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", -1)):
                         raise DriveError(400, "a folder on that path is a link or not a folder; links are not written through")
                     raise
-                next_id = _mount_id(nxt)
-                next_dev = os.fstat(nxt).st_dev
-                if (next_dev != self.dev or next_id != self.mount_id) and not root.allow_mount_writes:
-                    os.close(nxt)
-                    raise DriveError(400, "another filesystem is mounted on that path; enable mounted-folder writes for this drive")
-                if next_id != current_mount:
-                    self.mount_root_parts = self.parts[:depth + 1]
-                    current_mount = next_id
-                self.dev = next_dev
                 os.close(fd)
                 fd = nxt
-            self.mount_id = current_mount
+                dev = os.fstat(fd).st_dev
+                mount_id = _mount_id(fd) if self.mount_id is not None else None
+                if mount_id != self.mount_id and mount_id is not None:
+                    self.dev, self.mount_id, self.mount_root_parts = dev, mount_id, self.parts[:depth + 1]
+                elif dev != self.dev or mount_id != self.mount_id:
+                    # With the setting on, this is a volume without a mount of its own (a btrfs subvolume): no
+                    # mount table names it, so a trash in it could not be found again.
+                    raise DriveError(400, "another filesystem is on that path; the drive does not write into it"
+                                     if root.allow_mount_writes else
+                                     "another filesystem is mounted on that path; the drive does not write into it "
+                                     "unless writes inside mounted filesystems are allowed for it")
             self.fd = fd
         except BaseException:
             os.close(fd)
@@ -216,7 +212,7 @@ class Folder:
 
 
 def _target(root: Root, rel: Any, create_parents: bool = False) -> tuple[Folder, str]:
-    parts = _parts(rel)
+    parts = _parts(root, rel)
     return Folder(root, parts[:-1], create=create_parents), parts[-1]
 
 
@@ -228,7 +224,7 @@ def folder_refusal(root: Root, rel: Any = "") -> Optional[str]:
     if not CAN_WRITE:
         return "writing needs a gateway host with POSIX file APIs"
     try:
-        with Folder(root, _parts(rel, allow_root=True)) as folder:
+        with Folder(root, _parts(root, rel, allow_root=True)) as folder:
             if os.access(".", os.W_OK | os.X_OK, dir_fd=folder.fd):
                 return None
     except DriveError as exc:
@@ -239,24 +235,27 @@ def folder_refusal(root: Root, rel: Any = "") -> Optional[str]:
 
 
 def trash_refusal(root: Root, rel: Any = "") -> Optional[str]:
-    """Why Delete would be refused in folder ``rel``; trash stays on that folder's filesystem."""
+    """Why Delete would be refused in folder ``rel``, or ``None``. The trash sits at the top of the filesystem that
+    holds the folder, which may not take writes even where a folder inside it does."""
     try:
-        with Folder(root, _parts(rel, allow_root=True)) as folder:
-            with Folder(root, folder.mount_root_parts) as trash_root:
-                st = trash_root.lstat(core.TRASH)
-                if st is not None:
-                    if not _is_dir(st):
-                        return "that filesystem's trash folder is a link or not a folder"
-                    with Folder(root, folder.mount_root_parts + [core.TRASH]) as existing:
-                        if existing.mount_id != trash_root.mount_id:
-                            return "that filesystem's trash folder is on another mount"
-                if os.access(".", os.W_OK | os.X_OK, dir_fd=trash_root.fd):
-                    return None
+        with Folder(root, _parts(root, rel, allow_root=True)) as folder:
+            mount_parts = folder.mount_root_parts
+        return _trash_refusal_at(root, mount_parts)
     except DriveError as exc:
         return exc.message
     except OSError:
-        pass
-    return "the gateway user cannot write to this filesystem's trash folder"
+        return "the gateway user cannot write to this drive's trash folder"
+
+
+def _trash_refusal_at(root: Root, mount_parts: list[str]) -> Optional[str]:
+    with Folder(root, mount_parts) as top:
+        st = top.lstat(core.TRASH)
+        if st is not None:
+            if not _is_dir(st) or st.st_dev != top.dev or _is_mount(top, core.TRASH):
+                return "the trash folder is a link or on another filesystem"
+        if os.access("." if st is None else core.TRASH, os.W_OK | os.X_OK, dir_fd=top.fd):
+            return None
+    return "the gateway user cannot write to this drive's trash folder"
 
 
 def write_access(root: Root, rel: Any) -> dict:
@@ -346,23 +345,39 @@ def _is_dir(st: os.stat_result) -> bool:
     return stat_mod.S_ISDIR(st.st_mode)
 
 
+def _is_mount(folder: Folder, name: str) -> bool:
+    """Whether ``name`` is itself a mount point. Only asked where mounts may be entered; elsewhere the device
+    number decides, as it always did."""
+    if folder.mount_id is None:
+        return False
+    fd = os.open(name, os.O_PATH | _NOFOLLOW | os.O_CLOEXEC, dir_fd=folder.fd)   # needs no read permission
+    try:
+        return _mount_id(fd) != folder.mount_id
+    finally:
+        os.close(fd)
+
+
 def _existing(folder: Folder, name: str) -> os.stat_result:
     st = folder.lstat(name)
     if st is None:
         raise DriveError(404, "not found")
-    if _is_dir(st):
-        try:
-            fd = os.open(name, _DIR | _NOFOLLOW, dir_fd=folder.fd)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                raise DriveError(400, "links are not changed")
-            raise
-        try:
-            if _mount_id(fd) != folder.mount_id or st.st_dev != folder.dev:
-                raise DriveError(400, "that folder is a mounted filesystem root and cannot be changed")
-        finally:
-            os.close(fd)
+    if (_is_dir(st) and st.st_dev != folder.dev) or _is_mount(folder, name):
+        raise DriveError(400, "that folder is another filesystem's mount point; the drive does not change it")
     return st
+
+
+def _refuse_holding_mount(folder: Folder, name: str) -> None:
+    """Refuse to take away a folder with a mount somewhere inside: the mount would go along, and emptying the
+    trash would then delete what the mounted filesystem holds."""
+    if folder.mount_id is None:
+        return
+    try:
+        points = _mount_points(folder.root)
+    except OSError:
+        raise DriveError(503, "cannot check that folder for mounted filesystems")
+    parts = folder.parts + [name]
+    if any(point[:len(parts)] == parts for point in points):
+        raise DriveError(400, "another filesystem is mounted inside that folder; the drive does not move or delete it")
 
 
 def _guard(fn):
@@ -629,15 +644,16 @@ def make_folder(key: str, rel: Any) -> dict:
 @_guard
 def move(key: str, rel: Any, to: Any) -> dict:
     """Move or rename ``rel`` to the full path ``to``. Refuses an existing target and a folder moved into
-    itself."""
+    itself, and a move from one filesystem to another."""
     root = _writable(key)
     _config_drive_refuses(root, "move or rename files")
-    src_parts, dst_parts = _parts(rel), _parts(to)
+    src_parts, dst_parts = _parts(root, rel), _parts(root, to)
     check_name(dst_parts[-1])
     if dst_parts[:len(src_parts)] == src_parts:
         raise DriveError(400, "a folder cannot go inside itself")
     with Folder(root, src_parts[:-1]) as src:
         st = _existing(src, src_parts[-1])
+        _refuse_holding_mount(src, src_parts[-1])
         with Folder(root, dst_parts[:-1]) as dst:
             if src.mount_id != dst.mount_id:
                 raise DriveError(400, "moving between filesystems is not supported; copy the item, then move it to trash")
@@ -667,7 +683,7 @@ def copy(key: str, rel: Any, to: Any) -> dict:
     filesystem, into a temp folder first and then renamed into place."""
     root = _writable(key)
     _config_drive_refuses(root, "copy files")
-    src_parts, dst_parts = _parts(rel), _parts(to)
+    src_parts, dst_parts = _parts(root, rel), _parts(root, to)
     check_name(dst_parts[-1])
     if dst_parts[:len(src_parts)] == src_parts:
         raise DriveError(400, "a folder cannot be copied into itself")
@@ -719,7 +735,7 @@ def upload(key: str, folder_rel: Any, name: Any, content_b64: Any) -> dict:
         raise DriveError(400, "the upload is not valid base64")
     if len(data) > MAX_UPLOAD_BYTES:
         raise DriveError(413, "uploads are limited to 25 MiB")
-    parts = _parts(folder_rel, allow_root=True)
+    parts = _parts(root, folder_rel, allow_root=True)
     with Folder(root, parts) as folder:
         tmp = _write_tmp(folder, data)
         try:
@@ -731,9 +747,9 @@ def upload(key: str, folder_rel: Any, name: Any, content_b64: Any) -> dict:
 
 # --------------------------------------------------------------------------- trash
 
-def _trash(root: Root, mount_parts: list[str] | None = None, create: bool = True) -> Folder:
-    """Open this filesystem's trash, rooted at the drive or at the mount containing the item."""
-    mount_parts = mount_parts or []
+def _trash(root: Root, mount_parts: list[str], create: bool = True) -> Folder:
+    """The trash at the top of the drive (``[]``) or of a filesystem mounted inside it. Without ``create`` a
+    missing one is a 404."""
     folder = Folder(root, mount_parts)
     try:
         if create:
@@ -742,35 +758,46 @@ def _trash(root: Root, mount_parts: list[str] | None = None, create: bool = True
             except FileExistsError:
                 pass
         fd = os.open(core.TRASH, _DIR | _NOFOLLOW, dir_fd=folder.fd)
-    except OSError:
+    except OSError as exc:
         folder.__exit__()
-        raise DriveError(403, "the item's filesystem trash folder is not writable")
-    if os.fstat(fd).st_dev != folder.dev or _mount_id(fd) != folder.mount_id:
+        if not create and exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            raise DriveError(404, "that entry is no longer in the trash")
+        raise DriveError(500, "the trash folder could not be opened")
+    if os.fstat(fd).st_dev != folder.dev or (folder.mount_id is not None and _mount_id(fd) != folder.mount_id):
         os.close(fd)
         folder.__exit__()
-        raise DriveError(400, "the item's filesystem trash folder is on another mount")
+        raise DriveError(400, "the trash folder is on another filesystem")
     os.close(folder.fd)
     folder.fd, folder.parts = fd, mount_parts + [core.TRASH]
     return folder
 
 
 def _trash_roots(root: Root) -> list[list[str]]:
+    """Where this drive's trash folders can be: its top and, with ``allow_mount_writes``, each mount inside it."""
     if not root.allow_mount_writes:
         return [[]]
-    points = _mount_points(root)
-    return [[], *[parts for parts in points.values() if parts]]
+    try:
+        return [[], *_mount_points(root)]
+    except OSError:
+        return [[]]
 
 
 def _find_trash(root: Root, entry_id: Any) -> Folder:
-    if not isinstance(entry_id, str) or not TRASH_ID.fullmatch(entry_id):
+    """The trash folder that holds ``entry_id``."""
+    if not isinstance(entry_id, str) or not TRASH_ID.match(entry_id):
         raise DriveError(400, "not a trash entry")
+    if not root.allow_mount_writes:
+        return _trash(root, [], create=False)
     for mount_parts in _trash_roots(root):
         try:
             trash = _trash(root, mount_parts, create=False)
-            st = trash.lstat(entry_id)
-        except DriveError:
-            continue
-        if st is not None:
+        except (DriveError, OSError):
+            continue   # one unreadable mount must not hide the others
+        try:
+            found = trash.lstat(entry_id) is not None
+        except OSError:
+            found = False
+        if found:
             return trash
         trash.__exit__()
     raise DriveError(404, "that entry is no longer in the trash")
@@ -790,6 +817,8 @@ def _entry(trash: Folder, entry_id: Any) -> tuple[Folder, dict]:
     if meta is None:
         entry.__exit__()
         raise DriveError(404, "that trash entry is incomplete")
+    # Stored relative to the folder that holds the trash, so another drive on the same mount reads it correctly.
+    meta["path"] = "/".join(trash.parts[:-1] + [meta["path"]])
     return entry, meta
 
 
@@ -818,20 +847,21 @@ def _purge_expired(trash: Folder, days: int, now: float) -> None:
 
 @_guard
 def delete(key: str, rel: Any) -> dict:
-    """Move ``rel`` into the drive's trash (one rename); returns the trash entry's id."""
+    """Move ``rel`` into the trash on its own filesystem (one rename); returns the trash entry's id."""
     root = _writable(key)
     _config_drive_refuses(root, "delete files")
-    parts = _parts(rel)
+    parts = _parts(root, rel)
     now = time.time()
     with Folder(root, parts[:-1]) as parent:
         st = _existing(parent, parts[-1])
+        _refuse_holding_mount(parent, parts[-1])
         with _trash(root, parent.mount_root_parts) as trash:
             entry_id = f"{int(now):010d}-{secrets.token_hex(6)}"
             os.mkdir(entry_id, 0o700, dir_fd=trash.fd)
             efd = os.open(entry_id, _DIR | _NOFOLLOW, dir_fd=trash.fd)
             try:
-                meta = {"path": "/".join(parts), "trash_root": "/".join(parent.mount_root_parts),
-                        "deleted": now, "dir": _is_dir(st), "size": None if _is_dir(st) else st.st_size}
+                meta = {"path": "/".join(parts[len(parent.mount_root_parts):]), "deleted": now, "dir": _is_dir(st),
+                        "size": None if _is_dir(st) else st.st_size}
                 mfd = os.open("meta.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=efd)
                 with os.fdopen(mfd, "w", encoding="utf-8") as fh:
                     json.dump(meta, fh)
@@ -856,28 +886,32 @@ def trash_list(key: str) -> dict:
     roots, _cap = core.config()
     root = core.find_root(roots, key)
     days = core.trash_days()
-    if root.kind == "hermes-soul":
+    if root.kind == "hermes-soul" or not CAN_WRITE:
         return {"ok": True, "entries": [], "days": days, "writable": False}
     out: list[dict] = []
     writable = False
     for mount_parts in _trash_roots(root):
         try:
-            with Folder(root, mount_parts) as mount:
-                writable = writable or (root.writable and CAN_WRITE and os.access(".", os.W_OK | os.X_OK, dir_fd=mount.fd))
+            writable = writable or (root.writable and _trash_refusal_at(root, mount_parts) is None)
             with _trash(root, mount_parts, create=False) as trash:
-                if root.writable and CAN_WRITE:
+                if root.writable:
                     _purge_expired(trash, days, time.time())
-                for entry_id in sorted(os.listdir(trash.fd), reverse=True):
+                for entry_id in os.listdir(trash.fd):
                     if not TRASH_ID.match(entry_id):
                         continue
-                    entry, meta = _entry(trash, entry_id)
-                    entry.__exit__()
-                    deleted = float(meta.get("deleted") or int(entry_id[:10]))
+                    try:
+                        entry, meta = _entry(trash, entry_id)
+                        entry.__exit__()
+                        deleted = float(meta.get("deleted") or int(entry_id[:10]))
+                    except (DriveError, OSError, TypeError, ValueError):
+                        continue   # a damaged entry must not hide the others
                     out.append({"id": entry_id, "path": meta["path"], "name": meta["path"].rsplit("/", 1)[-1],
                                 "dir": bool(meta.get("dir")), "size": meta.get("size"), "deleted": deleted,
                                 "expires": int(entry_id[:10]) + days * 86400})
-        except DriveError:
-            continue
+        except (DriveError, OSError) as exc:
+            # No trash there, or a mount that cannot be read, which must not hide the others.
+            if not root.allow_mount_writes and getattr(exc, "status", None) not in (404, 503):
+                raise
     out.sort(key=lambda entry: entry["id"], reverse=True)
     return {"ok": True, "entries": out, "days": days, "writable": writable}
 
@@ -887,16 +921,17 @@ def restore(key: str, entry_id: Any, to: Any = None) -> dict:
     """Put a trash entry back where it was (or at ``to``), making missing folders on the way. Refuses when
     something already has that name, so nothing is overwritten."""
     root = _writable(key)
-    trash = _find_trash(root, entry_id)
-    with trash:
+    with _find_trash(root, entry_id) as trash:
         entry, meta = _entry(trash, entry_id)
         with entry:
             st = entry.lstat("item")
             if st is None:
                 raise DriveError(404, "that trash entry is empty")
-            dest = _parts(to if to else meta["path"])
+            dest = _parts(root, to if to else meta["path"])
             check_name(dest[-1])
             with Folder(root, dest[:-1], create=True) as parent:
+                if parent.mount_id != trash.mount_id:
+                    raise DriveError(400, "that is on another filesystem; restore the item on its own, then copy it")
                 _place(entry, "item", parent, dest[-1], _is_dir(st))
             _unlink_quiet(entry, "meta.json")
         try:
@@ -910,8 +945,7 @@ def restore(key: str, entry_id: Any, to: Any = None) -> dict:
 def purge(key: str, entry_id: Any) -> dict:
     """Delete one trash entry for good."""
     root = _writable(key)
-    trash = _find_trash(root, entry_id)
-    with trash:
+    with _find_trash(root, entry_id) as trash:
         entry, _meta = _entry(trash, entry_id)
         entry.__exit__()
         shutil.rmtree(entry_id, dir_fd=trash.fd)
