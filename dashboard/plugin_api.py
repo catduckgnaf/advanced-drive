@@ -6,8 +6,8 @@ only for authenticated dashboard and Desktop clients.
 
 GET routes answer with the data or an HTTP error. POST routes (the writes) always answer 200 with
 ``{"ok": true, ...}`` or ``{"ok": false, "status": ..., "code": ..., "message": ...}`` so the page can tell a
-conflict (``code: conflict``, with ``diff``) from a refusal. Every write is refused unless the drive is set to
-``mode: write``.
+conflict (``code: conflict``, with ``diff``) from a refusal. Every write is refused unless the drive's effective mode
+(its own ``mode``, else ``default_mode``) is ``write``.
 
 Handlers are plain ``def`` on purpose: drives are often network mounts where a cold listing takes seconds,
 and FastAPI runs sync handlers in its thread pool instead of on the gateway's event loop.

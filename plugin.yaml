@@ -9,11 +9,11 @@ description: >
   Your drives as their own page in Hermes Desktop: a Google Drive mirror, a NAS share, an Obsidian vault, any
   folder on the gateway host, and the active profile's Hermes config files. Pick drives from the list on the
   left, browse them side by side and search file names or notes. Previews PDF, Word, Excel, text and Markdown
-  (vault drives render wikilinks and backlinks) in light, dark or theme colors. Read-only by default; a drive set
-  to mode write gets new file and folder, rename, move, copy, upload, delete to a per-drive trash with restore,
+  (vault drives render wikilinks and backlinks) in light, dark or theme colors. Read-only by default; a
+  read/write drive gets new file and folder, rename, move, copy, upload, delete to a per-drive trash with restore,
   and in-place text editing with conflict checks. The page can also change this plugin's own settings: add, edit,
-  reorder and remove drives, and turn a drive's write mode on after a confirmation. The Hermes config drive masks
-  secrets and validates YAML and JSON before saving. No tools, no hooks.
+  reorder and remove drives, and turn write access on, for one drive or as the default, after a confirmation. The
+  Hermes config drive masks secrets and validates YAML and JSON before saving. No tools, no hooks.
 requires_hermes: ">=1.0.0"
 provides_tools: []
 hooks: []
@@ -24,15 +24,28 @@ config_schema:
     label: Drives
     description: >-
       The drives listed on the page, top to bottom (up to 12). Each entry is {"label": "...", "path":
-      "/absolute/folder/on/the/gateway"}, optionally with "mode": "write" (default "read"; only write drives
-      change files), "type" ("files", the default; "vault" for an Obsidian vault, path defaulting to this
-      profile's WIKI_PATH, with an optional "ignore" list; "hermes-config" for this profile's own YAML and JSON
+      "/absolute/folder/on/the/gateway"}, optionally with "mode": "write" or "read" (without one, the
+      default access below applies; only write drives change files), "type" ("files", the default; "vault" for an
+      Obsidian vault, path defaulting to this profile's WIKI_PATH, with an optional "ignore" list; "hermes-config" for this profile's own YAML and JSON
       files, no path; "hermes-soul" for one Hermes profile's SOUL.md, path being that profile's home, always
       read-only), a "key" (keeps the remembered folder across renames) and a "local" map of where the same
       files appear on desktop computers, per OS: {"windows": {"": "\\\\server\\share"}, "macos": {"":
       "/Volumes/share"}}. A "local" key is a subfolder prefix ("" = the whole drive; the longest match wins); it
       enables "Open on this computer" and "Show in Explorer/Finder". A bare path string also works.
     default: []
+  default_mode:
+    type: string
+    label: Default drive access
+    description: >-
+      Access for drives without their own mode: read or write. A drive's own mode always wins. A hermes-config drive
+      still needs its own mode write, and hermes-soul is always read-only. With shared_settings on, the root
+      profile's value is used.
+    default: read
+  sidebar_name:
+    type: string
+    label: Sidebar name
+    description: The name in the Hermes sidebar and on the page, up to 40 characters. Empty means Advanced Drive.
+    default: ""
   max_entries:
     type: integer
     label: Max entries per folder
@@ -88,5 +101,5 @@ config_schema:
   shared_settings:
     type: boolean
     label: Use the root profile's drives
-    description: Off reads the drive list from this profile's settings. On reads it from the root home's settings instead, so one list serves every profile that turns this on.
+    description: Off reads the drive list from this profile's settings. On reads it, the default access and the limits from the root home's settings instead, so one list serves every profile that turns this on.
     default: false

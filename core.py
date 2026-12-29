@@ -4,13 +4,14 @@ A drive is a folder on the gateway host (a Google Drive mirror, an SMB or sshfs 
 named in the active profile's ``plugins.entries.advanced-drive.settings.roots``. Requests name a drive by
 key and a path inside it; every path is resolved and confined to that drive's real folder, so ``..``,
 absolute paths and symlinks that lead elsewhere never escape it. Nothing in this module writes: writes live in
-``fsops`` and are refused unless the drive says ``mode: write``.
+``fsops`` and are refused unless the drive's effective mode, resolved here by ``_mode``, is ``write``.
 
 A drive has a ``type``: ``files`` (the default), ``vault`` (an Obsidian vault, rendered by ``vault``) or
 ``hermes-config`` (the active profile's own YAML and JSON files, filtered and masked by ``configdrive``).
 
 Settings are per profile, read on every call through ``get_hermes_home()`` / ``load_config_readonly``.
-``shared_settings: true`` in a profile opts it into the root home's drive list instead (read-only).
+``shared_settings: true`` in a profile opts it into the root home's drive list and default access instead
+(read-only).
 """
 from __future__ import annotations
 
@@ -38,11 +39,16 @@ PREVIEW_TYPES = {
 }
 DEFAULT_TRASH_DAYS = 30
 DEFAULTS: dict[str, Any] = {"roots": [], "max_entries": DEFAULT_MAX_ENTRIES, "shared_settings": False,
-                            "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {},
+                            "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {}, "default_mode": "read",
+                            "sidebar_name": "",
                             "single_click_files": False, "single_click_folders": False,
                             "browser_layout": "stacked", "viewer_layout": "beside",
                             "viewer_appearance": "theme", "viewer_font_size": 100, "list_font_size": 100}
 MODES = ("read", "write")
+MAX_NAME = 40   # the sidebar name
+# Taken from the root home under ``shared_settings``, and not editable from a profile that shares them.
+SHARED_KEYS = ("roots", "max_entries", "trash_days", "default_mode")
+MOUNTINFO = "/proc/self/mountinfo"
 TYPES = ("files", "vault", "hermes-config", "hermes-soul")
 TYPE_ALIASES = {"": "files", "folder": "files", "obsidian": "vault", "config": "hermes-config",
                 "hermes_config": "hermes-config"}
@@ -66,7 +72,7 @@ class Root(NamedTuple):
     label: str
     path: Path
     local: dict[str, dict[str, str]]
-    mode: str = "read"          # "write" only when the drive's settings say so
+    mode: str = "read"          # the effective mode: the drive's own, else the default (see _mode)
     kind: str = "files"         # files | vault | hermes-config
     ignore: tuple = ()          # vault drives: fnmatch patterns left out
 
@@ -123,9 +129,15 @@ def _root_config() -> dict:
     return yaml_load(root_home() / "config.yaml")
 
 
+def clean_name(raw: Any) -> str:
+    """The sidebar name as one short line of plain text; ``""`` means the built-in name."""
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]", " ", raw) if isinstance(raw, str) else ""
+    return " ".join(text.split())[:MAX_NAME].strip()
+
+
 def settings() -> dict:
-    """This plugin's settings for the active profile, over the defaults. With ``shared_settings: true`` the
-    drive list and entry cap come from the root home's settings instead."""
+    """This plugin's settings for the active profile, over the defaults. With ``shared_settings: true``
+    ``SHARED_KEYS`` come from the root home's settings instead."""
     out = dict(DEFAULTS)
     try:
         mine = _entry_settings(_profile_config())
@@ -139,24 +151,34 @@ def settings() -> dict:
         except Exception as exc:
             logger.warning("advanced-drive: cannot read the root home's settings: %s", exc)
             shared = {}
-        for k in ("roots", "max_entries", "trash_days"):
+        for k in SHARED_KEYS:
             if shared.get(k) is not None:
                 out[k] = shared[k]
+        # Never this profile's own default on the root home's drives.
+        out["default_mode"] = shared.get("default_mode")
+    out["default_mode"] = "write" if str(out["default_mode"]).strip().lower() == "write" else "read"
+    out["sidebar_name"] = clean_name(out["sidebar_name"])
     return out
+
+
+def _shared_readonly(current: dict) -> bool:
+    return current.get("shared_settings") is True and profile_home() != root_home()
 
 
 def settings_payload() -> dict:
     current = settings()
-    shared = current.get("shared_settings") is True and profile_home() != root_home()
+    shared = _shared_readonly(current)
     raw_roots = current.get("roots")
     raw_roots = raw_roots if isinstance(raw_roots, list) else []
-    keys = []
+    keys, modes = [], []
     previous = 0
     for index in range(len(raw_roots)):
-        parsed = parse_roots(raw_roots[:index + 1])
-        keys.append(parsed[-1].key if len(parsed) > previous else None)
+        parsed = parse_roots(raw_roots[:index + 1], current.get("default_mode"))
+        found = len(parsed) > previous
+        keys.append(parsed[-1].key if found else None)
+        modes.append(parsed[-1].mode if found else None)
         previous = len(parsed)
-    return {"settings": current, "root_keys": keys, "shared_readonly": shared,
+    return {"settings": current, "root_keys": keys, "root_modes": modes, "shared_readonly": shared,
             "source": "Shared root profile" if shared else "Active profile"}
 
 
@@ -171,12 +193,18 @@ def _config_edit(config_mod: Any):
 def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     """Apply a validated partial update to the active profile in one Hermes config transaction."""
     allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files", "browser_layout", "viewer_layout",
-               "viewer_appearance", "viewer_font_size", "list_font_size"}
+               "viewer_appearance", "viewer_font_size", "list_font_size", "default_mode", "sidebar_name"}
     if not isinstance(changes, dict) or not changes or set(changes) - allowed:
         raise DriveError(422, "expected a non-empty settings object with known fields")
     for key in ("shared_settings", "single_click_files", "single_click_folders"):
         if key in changes and type(changes[key]) is not bool:
             raise DriveError(422, f"{key} must be a boolean")
+    if "default_mode" in changes and changes["default_mode"] not in MODES:
+        raise DriveError(422, "default_mode must be read or write")
+    if "sidebar_name" in changes:
+        if not isinstance(changes["sidebar_name"], str):
+            raise DriveError(422, "sidebar_name must be a string")
+        changes = {**changes, "sidebar_name": clean_name(changes["sidebar_name"])}
     for key, values in (("browser_layout", ("stacked", "side-by-side")),
                         ("viewer_layout", ("beside", "below")),
                         ("viewer_appearance", ("theme", "light", "dark", "default"))):
@@ -200,7 +228,7 @@ def save_settings(changes: Any, expected_roots: Any = None) -> dict:
                 raise DriveError(403, "configuration is managed and cannot be edited")
             local = _entry_settings(raw)
             sharing = changes.get("shared_settings", local.get("shared_settings") is True)
-            if sharing and profile_home() != root_home() and set(changes) & {"roots", "max_entries", "trash_days"}:
+            if sharing and profile_home() != root_home() and set(changes) & set(SHARED_KEYS):
                 raise DriveError(403, "shared settings are read-only in a profile; disable sharing or edit the root profile")
             if "roots" in changes:
                 if expected_roots is not None and local.get("roots", []) != expected_roots:
@@ -304,10 +332,22 @@ def active_wiki_path() -> str:
         return ""
 
 
-def parse_roots(raw: Any) -> list[Root]:
-    """Validated drives from the ``roots`` setting. Invalid entries are skipped and logged. ``mode`` is
-    ``read`` unless the entry says exactly ``write``. A ``hermes-config`` drive needs no path (it is always the
-    active profile's home); a ``vault`` drive without one uses the profile's ``WIKI_PATH``."""
+def _mode(item: dict, kind: str, default_mode: Any) -> str:
+    """The access a drive really has. Its own ``mode`` always wins, and anything but ``write`` is ``read``. Only
+    a drive without one takes the default, and never the two kinds that show a profile's own files:
+    ``hermes-config`` needs its own ``mode: write`` and ``hermes-soul`` is always read-only."""
+    if kind == "hermes-soul":
+        return "read"
+    own = item.get("mode")
+    if own is None:
+        own = "read" if kind == "hermes-config" else default_mode
+    return "write" if str(own).strip().lower() == "write" else "read"
+
+
+def parse_roots(raw: Any, default_mode: Any = "read") -> list[Root]:
+    """Validated drives from the ``roots`` setting, with their effective mode (``_mode``). Invalid entries are
+    skipped and logged. A ``hermes-config`` drive needs no path (it is always the active profile's home); a
+    ``vault`` drive without one uses the profile's ``WIKI_PATH``."""
     if not isinstance(raw, list):
         return []
     roots: list[Root] = []
@@ -344,7 +384,7 @@ def parse_roots(raw: Any) -> list[Root]:
         while key in seen:
             key, n = f"{base}-{n}", n + 1
         seen.add(key)
-        mode = "write" if kind != "hermes-soul" and str(item.get("mode") or "").strip().lower() == "write" else "read"
+        mode = _mode(item, kind, default_mode)
         ignore = item.get("ignore") or []
         if isinstance(ignore, str):
             ignore = re.split(r"[\n;]", ignore)
@@ -367,7 +407,7 @@ def config() -> tuple[list[Root], int]:
         cap = int(conf.get("max_entries") or DEFAULT_MAX_ENTRIES)
     except (TypeError, ValueError):
         cap = DEFAULT_MAX_ENTRIES
-    return parse_roots(conf.get("roots")), max(50, min(cap, 20000))
+    return parse_roots(conf.get("roots"), conf.get("default_mode")), max(50, min(cap, 20000))
 
 
 # --------------------------------------------------------------------------- paths
@@ -561,23 +601,43 @@ def _shown(root: Root, rel: str, name: str, is_dir: bool) -> bool:
 # --------------------------------------------------------------------------- answers
 
 def roots_payload() -> dict:
+    """The drives and their effective modes, from settings alone: one dead network mount must not hold up the
+    list. Whether a folder really takes writes comes per drive and per folder, from ``root_status`` and
+    ``list_dir``."""
+    current = settings()
     roots, _cap = config()
     from . import fsops
     return {"roots": [{"key": r.key, "label": r.label, "root": r.path.as_posix(), "local": r.local,
-                       "type": r.kind, "mode": r.mode, "writable": r.writable and fsops.CAN_WRITE}
-                      for r in roots],
-            "trash_days": trash_days(), "can_write": fsops.CAN_WRITE}
+                       "type": r.kind, "mode": r.mode, "writable": r.writable and fsops.CAN_WRITE} for r in roots],
+            "trash_days": trash_days(), "can_write": fsops.CAN_WRITE,
+            "sidebar_name": current.get("sidebar_name") or "", "shared_readonly": _shared_readonly(current)}
 
 
 def root_status(key: str) -> dict:
-    """Whether a drive's folder is there right now (a dead network mount says no)."""
+    """Whether a drive's folder is there right now (a dead network mount says no), and whether its top folder
+    takes writes, with the reason when not."""
+    from . import fsops
     roots, _cap = config()
     r = find_root(roots, key)
     try:
         ok = r.path.is_dir() and os.access(r.path, os.R_OK | os.X_OK)
     except OSError:
         ok = False
-    return {"key": r.key, "root": r.path.as_posix(), "exists": ok}
+    reason = fsops.folder_refusal(r)
+    return {"key": r.key, "root": r.path.as_posix(), "exists": ok, "writable": reason is None,
+            "readonly_reason": reason}
+
+
+def _mounts_in(folder: Path) -> set[str]:
+    """Names directly in ``folder`` that are mount points, from the kernel's own table: a stat of each entry
+    could hang on a dead mount. Empty where there is no such table; the write itself is still refused."""
+    try:
+        with open(MOUNTINFO, encoding="utf-8", errors="surrogateescape") as fh:
+            points = [line.split(" ")[4] for line in fh if line.count(" ") > 4]
+    except OSError:
+        return set()
+    paths = [Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), p)) for p in points]
+    return {p.name for p in paths if p.parent == folder and p != folder}
 
 
 # Filename search is deliberately independent of the vault's content search.
@@ -803,7 +863,8 @@ def _walk_filenames(key: str, path: str, result: dict, cancel: threading.Event) 
 def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
     """One folder of a drive: folders first, then files, capped at ``max_entries`` (only files are cut).
     Symlinks whose target is missing are ``link: broken``; ones leading outside the drive are
-    ``link: outside`` and carry no size or type, so the page shows them dimmed and never opens them."""
+    ``link: outside`` and carry no size or type, so the page shows them dimmed and never opens them.
+    ``writable`` and ``readonly_reason`` say whether a write in this folder would be taken."""
     roots, cap = config()
     root = find_root(roots, key)
     if root.kind == "hermes-soul":
@@ -817,7 +878,7 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
             entries.append({"name": "SOUL.md", "dir": False, "size": st.st_size, "mtime": st.st_mtime})
         return {"root": root.key, "path": "", "abs": root.path.as_posix().rstrip("/") or "/",
                 "entries": entries[:cap], "truncated": len(entries) > cap,
-                "type": root.kind, "mode": root.mode}
+                "type": root.kind, "mode": root.mode, **fsops.write_access(root, "")}
     target, rel = resolve(root, rel)
     if root.kind == "hermes-config":
         hidden = False   # never dotfiles (.env) on the config drive
@@ -872,6 +933,13 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
     files.sort(key=lambda f: f[0].name.lower())
     truncated = len(dirs) + len(files) > cap
     entries = dirs[:cap]
+    from . import fsops
+    access = fsops.write_access(root, rel)
+    if access["writable"]:
+        mounts = _mounts_in(target)
+        for d in entries:
+            if d["name"] in mounts:
+                d["mount"] = True   # not renamed, moved, copied or deleted by a write
     for e, link in files[:max(cap - len(entries), 0)]:
         if link:
             entries.append({"name": e.name, "dir": False, "size": None, "mtime": None, "link": link})
@@ -894,6 +962,7 @@ def list_dir(key: str, rel: str = "", hidden: bool = False) -> dict:
         "truncated": truncated,
         "type": root.kind,
         "mode": root.mode,
+        **access,
     }
 
 
@@ -952,8 +1021,13 @@ def _vault_call(key: str, fn) -> dict:
 
 
 def note(key: str, rel: str) -> dict:
-    """A rendered note: properties, blocks (wikilinks resolved), backlinks, an Open in Obsidian link."""
-    return _vault_call(key, lambda v: v.note(rel))
+    """A rendered note: properties, blocks (wikilinks resolved), backlinks, an Open in Obsidian link, and
+    whether its folder takes a save."""
+    from . import fsops
+    out = _vault_call(key, lambda v: v.note(rel))
+    roots, _cap = config()
+    refusal = fsops.folder_refusal(find_root(roots, key), clean_rel(rel).rpartition("/")[0])
+    return {**out, "editable": refusal is None}
 
 
 def image(key: str, rel: str) -> dict:

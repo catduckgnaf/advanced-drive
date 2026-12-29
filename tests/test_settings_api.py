@@ -69,6 +69,8 @@ def test_profile_save_without_config_store_preserves_other_data(env, monkeypatch
     {"browser_layout": True}, {"viewer_layout": 1},
     {"viewer_appearance": "neon"}, {"viewer_appearance": None}, {"viewer_font_size": 49}, {"viewer_font_size": 301},
     {"viewer_font_size": "100"}, {"list_font_size": 79}, {"list_font_size": 201}, {"list_font_size": True},
+    {"default_mode": "rw"}, {"default_mode": None}, {"default_mode": True}, {"default_mode": []},
+    {"sidebar_name": 5}, {"sidebar_name": None},
 ])
 def test_invalid_values_do_not_write(env, patch):
     root, profile, client = env
@@ -241,6 +243,65 @@ def test_viewer_settings_default_to_todays_look_and_stay_local_under_sharing(env
     saved = client.get("/settings").json()["settings"]
     assert {key: saved[key] for key in patch} == patch
     assert root.read_bytes() == before
+
+
+def test_default_access_ships_read_only_and_a_drive_switched_to_read_stays_read(env, tmp_path):
+    _, profile, client = env
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    write_config(profile, config({"roots": [{"key": "docs", "path": str(docs)}]}))
+    make = lambda name: client.post("/mkdir", json={"root": "docs", "path": name}).json()
+    body = client.get("/settings").json()
+    assert body["settings"]["default_mode"] == "read" and body["root_modes"] == ["read"]
+    assert make("one")["status"] == 403
+
+    assert post(client, {"default_mode": "write"})["root_modes"] == ["write"]
+    assert "mode" not in core._entry_settings(core.yaml_load(profile))["roots"][0]
+    assert client.get("/roots").json()["roots"][0]["mode"] == "write"
+    assert make("two")["ok"] is True
+
+    switched = client.post("/settings", json={
+        "settings": {"roots": [{"key": "docs", "path": str(docs), "mode": "read"}]},
+        "expected_roots": [{"key": "docs", "path": str(docs)}]}).json()
+    assert switched["root_modes"] == ["read"]
+    assert core._entry_settings(core.yaml_load(profile))["roots"][0]["mode"] == "read"
+    refused = make("three")
+    assert refused["ok"] is False and refused["status"] == 403
+    assert sorted(p.name for p in docs.iterdir()) == ["two"]
+
+
+def test_default_access_follows_the_root_profile_under_sharing(env):
+    root, profile, client = env
+    shared = {"roots": [{"key": "shared", "path": "/srv/shared"}]}
+    # This profile's own default never opens the root profile's drives.
+    write_config(root, config(shared))
+    write_config(profile, config({"shared_settings": True, "default_mode": "write"}))
+    assert client.get("/settings").json()["root_modes"] == ["read"]
+    write_config(root, config({**shared, "default_mode": "write"}))
+    write_config(profile, config({"shared_settings": True, "default_mode": "read"}))
+    assert client.get("/settings").json()["root_modes"] == ["write"]
+    listed = client.get("/roots").json()
+    assert listed["roots"][0]["mode"] == "write" and listed["shared_readonly"] is True
+    before = (root.read_bytes(), profile.read_bytes())
+    refused = post(client, {"default_mode": "read"})
+    assert refused["ok"] is False and refused["status"] == 403
+    assert (root.read_bytes(), profile.read_bytes()) == before
+
+
+def test_sidebar_name_is_trimmed_limited_and_local(env):
+    root, profile, client = env
+    assert client.get("/roots").json()["sidebar_name"] == ""
+    assert post(client, {"sidebar_name": "  My\n\tfiles \u202e "})["settings"]["sidebar_name"] == "My files"
+    assert client.get("/roots").json()["sidebar_name"] == "My files"
+    assert post(client, {"sidebar_name": "x" * 500})["settings"]["sidebar_name"] == "x" * core.MAX_NAME
+    assert post(client, {"sidebar_name": "   "})["settings"]["sidebar_name"] == ""
+    # A hand-edited value is cleaned on the way out too, and sharing leaves the name with the profile.
+    write_config(root, config({"sidebar_name": "Root name"}))
+    write_config(profile, config({"shared_settings": True, "sidebar_name": " Mine " + "y" * 90}))
+    assert client.get("/roots").json()["sidebar_name"] == ("Mine " + "y" * 90)[:core.MAX_NAME]
+    assert post(client, {"sidebar_name": "Files"})["ok"] is True
+    write_config(profile, config({"sidebar_name": 7}))
+    assert client.get("/roots").json()["sidebar_name"] == ""
 
 
 def test_save_uses_only_public_config_functions():

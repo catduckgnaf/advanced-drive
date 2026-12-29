@@ -72,6 +72,7 @@ export const GlyphSpinner = () => React.createElement('span', null, '...')
 export const useTheme = () => ({ resolvedMode: 'dark', theme: { colors: { background: '#0d0d10', foreground: '#e8e6ef',
   mutedForeground: '#8d8b98', primary: '#d9a441', border: '#26262d' } } })
 export const host = { notify() {}, navigate() {}, state: { focusedStoredSessionId: atom(null) }, composer: {} }
+export const pluginSettingsHref = id => `/settings?tab=plugins&plugin=${id}`
 export const PALETTE_AREA = 'palette', ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA = 'nav'
 export const relativeTime = t => { const h = Math.round((Date.now() - (t > 1e12 ? t : t * 1000)) / 36e5)
   return h < 24 ? `${h} hr. ago` : h < 48 ? 'yesterday' : `${Math.round(h / 24)} days ago` }
@@ -95,7 +96,7 @@ const ctx = {
       case '/root': return { exists: !sample.missing.includes(root) }
       case '/settings': return { settings: { roots: sample.roots }, root_keys: sample.roots.map(r => r.key) }
       case '/locations/suggestions': return { suggestions: [] }
-      case '/list': return { root, path: '', abs: drive.root, entries: sample.lists[root].map(([name, size, age]) =>
+      case '/list': return { root, path: '', abs: drive.root, mode: drive.mode, writable: drive.writable, entries: sample.lists[root].map(([name, size, age]) =>
         ({ name, dir: size === null, size: size ?? undefined, mtime: Date.now() / 1000 - age })) }
       case '/text': return { text: sample.text, sha256: 'x', editable: true, hidden: 2, size: 612 }
       default: return {}

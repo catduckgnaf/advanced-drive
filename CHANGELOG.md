@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Read/write switch:** the badge on each drive, in the list and in its header, now switches that drive. Turning write on asks first; going back to read-only does not.
+- **Default access** (`default_mode`): read-only or read/write for drives without their own `mode`. It ships as read-only, so nothing changes until you choose read/write and confirm. A drive's own `mode` always wins, `hermes-soul` drives stay read-only and a `hermes-config` drive still needs its own `mode: write`. With shared settings on, the root profile's value applies.
+- **Settings button:** ⚙ in the Drives header opens the plugin's settings.
+- **Sidebar name** (`sidebar_name`): choose the name shown in the Hermes sidebar and on the page.
+- **Folders that take no writes** say why instead of showing buttons that fail: no permission for the gateway user, a link on the path, or another filesystem mounted there.
+
 ## 0.3.2
 
 - **PDF previews:** the compiled JPEG 2000 and JBIG2 decoders added in 0.3.1 are removed, because the Hermes plugin catalog does not accept compiled code. JPEG 2000, JBIG2 and fax (CCITT) images, which many scanned PDFs use, are not drawn. When the viewer finds one of these formats it now says so and offers the original. Unusual, damaged or encrypted files can be missed.
