@@ -26,7 +26,8 @@ Keep task lists, status updates and roadmaps out of this file.
 
 ## Rules that must hold
 
-- Drives are read-only by default. The backend must refuse writes unless the drive has `mode: write`. A check in the page is not enough.
+- Drives ship read-only. The backend must refuse writes unless the drive's effective mode is `write`. `core._mode` resolves it: a drive's own `mode` always wins, a drive without one takes `default_mode` (ships as `read`), a `hermes-config` drive needs its own `mode: write`, and `hermes-soul` is always read-only. Under `shared_settings`, `default_mode` comes from the root profile, never from the profile that shares it. A check in the page is not enough.
+- Turning write on, for one drive or as the default, asks for confirmation in the page. Switching a drive to read-only stores `mode: read`.
 - Keep paths inside their drive. File requests name a drive by key. Route writes through `fsops.py`, never through a symlink. Only a conflict-checked text save may replace an existing file.
 - Never list credential files on the config drive. Mask secret values before they reach the page.
 - Save settings through Hermes' config functions, never `save_config()`.
@@ -40,7 +41,7 @@ When changing any of these behaviors, include a regression test that fails witho
 - `requires_hermes` in `plugin.yaml` sets the minimum version. The Tests workflow runs the releases in its matrix; Catalog validate runs Hermes `main`. Keep a fallback for the minimum version when using a newer API, as `core.py` does for `user_config_edit`.
 - Never patch Hermes core. Keep the README's “Core modules used” section in sync with Hermes imports.
 - The page imports only `@hermes/plugin-sdk`, `react` and `react/jsx-runtime` at runtime. No dynamic code evaluation, dynamic import or script injection. If a patch in `scripts/sdk-surface.mjs` stops matching, fix the patch rather than loosening the check.
-- Writes require a POSIX gateway. Elsewhere, write drives appear as read-only.
+- Writes require a POSIX gateway. Elsewhere, and in folders that would refuse a write, the page says why and offers no write buttons.
 - Give new settings defaults and keep them optional.
 
 ## Checks
