@@ -58,6 +58,26 @@ def test_mode_defaults_to_read():
     assert [r.kind for r in roots] == ["files"] * 4
 
 
+def test_default_mode_applies_only_when_drive_mode_is_missing(drives):
+    settings_of(drives["conf"])["default_mode"] = "write"
+    settings_of(drives["conf"])["roots"] = [
+        {"label": "Default", "path": drives["rw"].as_posix()},
+        {"label": "Explicit read", "path": drives["ro"].as_posix(), "mode": "read"},
+        {"label": "Soul", "path": drives["ro"].as_posix(), "type": "hermes-soul", "mode": "write"},
+    ]
+    roots = core.parse_roots(settings_of(drives["conf"])["roots"])
+    assert [root.mode for root in roots] == ["write", "read", "read"]
+    assert roots[0].writable is True
+    assert roots[1].writable is False
+
+
+def test_explicit_read_refuses_write_when_default_mode_is_write(drives):
+    settings_of(drives["conf"])["default_mode"] = "write"
+    settings_of(drives["conf"])["roots"][1]["mode"] = "read"
+    assert status(fsops.make_folder, "ro", "must-not-exist") == 403
+    assert not (drives["ro"] / "must-not-exist").exists()
+
+
 def test_payload_reports_mode(drives):
     out = {r["key"]: r for r in core.roots_payload()["roots"]}
     assert out["rw"]["mode"] == "write" and out["rw"]["writable"] is True
