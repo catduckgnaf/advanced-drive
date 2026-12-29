@@ -99982,14 +99982,13 @@ function HermesFileView({ ctx, item, onClose, view }) {
   }, [ctx, item.profile, item.rel]);
   const lines = (state?.text || "").split(/\r?\n/);
   const content = state?.error ? jsx("div", { role: "alert", className: "adr-note", children: `Could not open this file: ${state.error}` }) : !state ? jsx("div", { className: "adr-note", children: "Loading\u2026" }) : jsx("article", { className: "adn", children: lines.map((line, i3) => {
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     const parsed = hermesMarkdownLine(line);
     const text = parsed.text;
     const inline = text.split(/(`[^`]*`|\*\*.*?\*\*)/g).map((part, n3) => part.startsWith("`") ? jsx("code", { children: part.slice(1, -1) }, n3) : part.startsWith("**") ? jsx("strong", { children: part.slice(2, -2) }, n3) : part);
-    if (heading) return jsx(`h${heading[1].length}`, { children: inline }, i3);
-    if (!line.trim()) return jsx("br", {}, i3);
-    if (/^\s*[-*]\s+/.test(line)) return jsx("p", { children: ["\u2022 ", ...inline] }, i3);
-    if (/^>\s?/.test(line)) return jsx("blockquote", { children: inline }, i3);
+    if (parsed.kind === "heading") return jsx(`h${parsed.level}`, { children: inline }, i3);
+    if (parsed.kind === "blank") return jsx("br", {}, i3);
+    if (parsed.kind === "list") return jsx("p", { children: ["\u2022 ", ...inline] }, i3);
+    if (parsed.kind === "quote") return jsx("blockquote", { children: inline }, i3);
     return jsx("p", { children: inline }, i3);
   }) });
   return jsx(Pane, { item, onClose, view, title: `${item.profile} \xB7 ${item.rel}`, children: content });
