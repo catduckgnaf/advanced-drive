@@ -47,6 +47,17 @@ test('PDFs render with the bundled pdf.js on the page thread, not a sandboxed fr
   assert.match(bundle, /WorkerMessageHandler/)
 })
 
+test('Hermes file Markdown removes list and quote prefixes before rendering', async () => {
+  const source = await readFile(new URL('../desktop/plugin.src.js', import.meta.url), 'utf8')
+  const start = source.indexOf('function hermesMarkdownLine')
+  assert.notEqual(start, -1, 'Hermes Markdown line parser exists')
+  const end = source.indexOf('\nfunction ', start + 1)
+  const { default: vm } = await import('node:vm')
+  const parse = vm.runInNewContext(`(${source.slice(start, end).replace('function hermesMarkdownLine', 'function')})`)
+  assert.deepEqual({ ...parse('- item') }, { kind: 'list', text: 'item' })
+  assert.deepEqual({ ...parse('> quoted') }, { kind: 'quote', text: 'quoted' })
+})
+
 test('README names the renderer versions that package.json pins', async () => {
   const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8')
   const { dependencies } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
