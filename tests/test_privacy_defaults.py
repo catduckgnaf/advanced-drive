@@ -25,6 +25,12 @@ def test_no_built_in_drives():
     assert core.DEFAULTS["roots"] == []
 
 
+def test_drives_ship_read_only():
+    schema = core.yaml_load(ROOT / "plugin.yaml")["config_schema"]
+    assert schema["default_mode"]["default"] == core.DEFAULTS["default_mode"] == "read"
+    assert schema["sidebar_name"]["default"] == core.DEFAULTS["sidebar_name"] == ""
+
+
 def test_public_files_are_generic():
     for rel in ("README.md", "CHANGELOG.md", "plugin.yaml", "core.py", "fsops.py", "configdrive.py", "vault.py",
                 "dashboard/plugin_api.py",

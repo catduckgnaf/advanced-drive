@@ -58,6 +58,111 @@ def test_mode_defaults_to_read():
     assert [r.kind for r in roots] == ["files"] * 4
 
 
+def test_default_mode_applies_only_when_drive_mode_is_missing(drives):
+    settings_of(drives["conf"])["default_mode"] = "write"
+    settings_of(drives["conf"])["roots"] = [
+        {"label": "Default", "path": drives["rw"].as_posix()},
+        {"label": "Explicit read", "path": drives["ro"].as_posix(), "mode": "read"},
+        {"label": "Soul", "path": drives["ro"].as_posix(), "type": "hermes-soul", "mode": "write"},
+    ]
+    roots, _cap = core.config()
+    assert [root.mode for root in roots] == ["write", "read", "read"]
+    assert roots[0].writable is True
+    assert roots[1].writable is False
+
+
+def test_explicit_read_refuses_write_when_default_mode_is_write(drives):
+    settings_of(drives["conf"])["default_mode"] = "write"
+    settings_of(drives["conf"])["roots"][1]["mode"] = "read"
+    assert status(fsops.make_folder, "ro", "must-not-exist") == 403
+    assert not (drives["ro"] / "must-not-exist").exists()
+
+
+@pytest.mark.parametrize("default", [None, "read", "rw", True, ["write"]])
+def test_missing_mode_refuses_write_unless_the_default_says_write(drives, default):
+    settings_of(drives["conf"])["default_mode"] = default
+    assert status(fsops.make_folder, "ro", "must-not-exist") == 403
+    assert not (drives["ro"] / "must-not-exist").exists()
+
+
+def test_missing_mode_takes_writes_when_the_default_is_write(drives):
+    settings_of(drives["conf"])["default_mode"] = "write"
+    assert fsops.make_folder("ro", "New")["ok"] is True
+    assert (drives["ro"] / "New").is_dir()
+
+
+@pytest.mark.parametrize("mode", ["read", "rw", "", False, None])
+def test_any_mode_of_its_own_beats_a_write_default(drives, mode):
+    settings_of(drives["conf"])["default_mode"] = "write"
+    settings_of(drives["conf"])["roots"][1]["mode"] = mode
+    assert core.config()[0][1].mode == "read"
+    assert status(fsops.make_folder, "ro", "must-not-exist") == 403
+    assert not (drives["ro"] / "must-not-exist").exists()
+
+
+def test_config_and_soul_drives_never_take_the_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "profile_home", lambda: tmp_path)
+    roots = core.parse_roots([{"type": "hermes-config"}, {"type": "hermes-config", "mode": "write"},
+                              {"type": "hermes-soul", "path": "/srv/a"},
+                              {"type": "hermes-soul", "path": "/srv/a", "mode": "write"}], "write")
+    assert [r.mode for r in roots] == ["read", "write", "read", "read"]
+
+
+# --------------------------------------------------------------------------- folders that take no writes
+
+unprivileged = pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root may write anywhere")
+
+
+@unprivileged
+def test_folder_the_gateway_user_cannot_write_is_reported(drives):
+    os.chmod(drives["rw"], 0o555)
+    try:
+        assert status(fsops.make_folder, "rw", "New") == 403
+        for answer in (core.root_status("rw"), core.list_dir("rw")):
+            assert answer["writable"] is False
+            assert "cannot write to this folder" in answer["readonly_reason"]
+        note = fsops.read_text("rw", "notes.md")
+        assert note["editable"] is False and "cannot write" in note["readonly_reason"]
+        # A folder inside it still takes writes, but nothing can go to the trash in the top folder.
+        inner = core.list_dir("rw", "Docs")
+        assert inner["writable"] is True and "trash" in inner["trash_reason"]
+        assert fsops.read_text("rw", "Docs/a.txt")["editable"] is True
+        with pytest.raises(core.DriveError):
+            fsops.delete("rw", "Docs/a.txt")
+        assert (drives["rw"] / "Docs" / "a.txt").exists()
+    finally:
+        os.chmod(drives["rw"], 0o755)
+    top = core.list_dir("rw")
+    assert top["writable"] is True and top["readonly_reason"] is None and top["trash_reason"] is None
+
+
+def test_listing_through_a_link_offers_no_writes(drives):
+    os.symlink(drives["rw"] / "Docs", drives["rw"] / "docs-link")
+    out = core.list_dir("rw", "docs-link")
+    assert out["writable"] is False and "link" in out["readonly_reason"]
+
+
+def test_read_drive_listing_says_read_only(drives):
+    out = core.list_dir("ro")
+    assert out["writable"] is False and out["readonly_reason"] == "RO is read-only"
+
+
+def test_mounted_folders_are_marked_in_the_listing(drives, monkeypatch):
+    (drives["rw"] / "My Share").mkdir()
+    table = drives["tmp"] / "mountinfo"
+    point = (drives["rw"].resolve() / "My Share").as_posix().replace(" ", "\\040")
+    table.write_text(f"36 35 98:0 / / rw - ext4 disk rw\n37 36 0:50 / {point} rw - cifs share rw\n")
+    monkeypatch.setattr(core, "MOUNTINFO", str(table))
+    entries = {e["name"]: e for e in core.list_dir("rw")["entries"]}
+    assert entries["My Share"]["mount"] is True
+    assert "mount" not in entries["Docs"]
+    monkeypatch.setattr(core, "MOUNTINFO", str(drives["tmp"] / "missing"))
+    assert "mount" not in {k for e in core.list_dir("rw")["entries"] for k in e}
+
+
+# --------------------------------------------------------------------------- what a read drive refuses
+
+
 def test_payload_reports_mode(drives):
     out = {r["key"]: r for r in core.roots_payload()["roots"]}
     assert out["rw"]["mode"] == "write" and out["rw"]["writable"] is True
@@ -167,6 +272,9 @@ def test_mount_points_are_not_written(drives, monkeypatch):
     monkeypatch.setattr(fsops.os, "fstat", fstat)
     assert status(fsops.save_text, "rw", "Docs/Inner/x.txt", "x", None, True) == 400
     assert not (drives["rw"] / "Docs" / "Inner" / "x.txt").exists()
+    listed = core.list_dir("rw", "Docs/Inner")   # and the page is told before it offers a button
+    assert listed["writable"] is False and "another filesystem" in listed["readonly_reason"]
+    assert core.list_dir("rw", "Docs")["writable"] is True
 
 
 # --------------------------------------------------------------------------- atomic writes

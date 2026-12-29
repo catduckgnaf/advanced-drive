@@ -1,7 +1,7 @@
 {
   "name": "advanced-drive",
   "label": "Advanced Drive",
-  "description": "The backend for the Advanced Drive page: listings, previews, search, the plugin's own settings, and writes on drives set to mode write. The page lives in the Desktop app; the web dashboard only mounts the backend.",
+  "description": "The backend for the Advanced Drive page: listings, previews, search, the plugin's own settings, and writes on read/write drives. The page lives in the Desktop app; the web dashboard only mounts the backend.",
   "icon": "HardDrive",
   "version": "0.3.2",
   "tab": { "hidden": true },

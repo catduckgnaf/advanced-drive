@@ -281,7 +281,8 @@ def test_vault_drive_renders_the_same_note_as_the_reader(vault_drive, vault_dir)
     expected = core.Vault(str(vault_dir), ignore=["raw"]).note("plants/Tomatoes.md")
     got = drive.note("garden", "plants/Tomatoes.md")
     assert got["root"] == "garden"
-    assert {k: v for k, v in got.items() if k != "root"} == expected
+    assert got["editable"] is False   # a read-only drive
+    assert {k: v for k, v in got.items() if k not in ("root", "editable")} == expected
     assert [b["path"] for b in got["backlinks"]] == ["plants/Basil.md", "index.md"]
 
 

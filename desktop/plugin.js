@@ -2404,6 +2404,7 @@ import {
   GlyphSpinner,
   host,
   PALETTE_AREA,
+  pluginSettingsHref,
   relativeTime,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
@@ -33753,17 +33754,20 @@ function undrawnNote(formats, localPath) {
 }
 
 // desktop/settings.mjs
+var MAX_NAME = 40;
 function settingsDraft(settings = {}) {
   return {
     max_entries: String(settings.max_entries ?? 2e3),
     trash_days: String(settings.trash_days ?? 30),
+    default_mode: settings.default_mode === "write" ? "write" : "read",
+    sidebar_name: String(settings.sidebar_name ?? ""),
     shared_settings: settings.shared_settings === true,
     single_click_files: settings.single_click_files === true,
     single_click_folders: settings.single_click_folders === true,
     generated_files: JSON.stringify(settings.generated_files ?? {}, null, 2)
   };
 }
-function settingsPatch(draft, sharedReadonly = false) {
+function settingsPatch(draft, sharedReadonly = false, stored = {}) {
   const integer = (value, name, min, max) => {
     if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max)
       throw new Error(`${name} must be an integer from ${min} to ${max}.`);
@@ -33777,13 +33781,16 @@ function settingsPatch(draft, sharedReadonly = false) {
   }
   if (!generated || Array.isArray(generated) || typeof generated !== "object" || Object.values(generated).some((v3) => typeof v3 !== "string"))
     throw new Error("Generated files must be a JSON object mapping file names to descriptions.");
+  if (!["read", "write"].includes(draft.default_mode)) throw new Error("Default access must be read-only or read/write.");
   const patch = {
     shared_settings: draft.shared_settings,
     single_click_files: draft.single_click_files,
     single_click_folders: draft.single_click_folders,
     generated_files: generated
   };
+  if (draft.sidebar_name !== stored.sidebar_name) patch.sidebar_name = draft.sidebar_name.trim().slice(0, MAX_NAME);
   if (!(sharedReadonly && draft.shared_settings)) {
+    if (draft.default_mode !== stored.default_mode) patch.default_mode = draft.default_mode;
     patch.max_entries = integer(draft.max_entries, "Maximum entries", 50, 2e4);
     patch.trash_days = integer(draft.trash_days, "Trash days", 1, 365);
   }
@@ -99343,6 +99350,7 @@ globalThis.pdfjsWorker = { WorkerMessageHandler };
 
 // desktop/plugin.src.js
 var ID = "advanced-drive";
+var NAME2 = "Advanced Drive";
 var PATH = "/advanced-drive";
 var OS = (() => {
   const ua2 = typeof navigator === "undefined" ? "" : navigator.userAgent || "";
@@ -99364,8 +99372,9 @@ var CONFIG_HINT = "Drives are set per profile in the plugin settings (Settings \
 var CSS2 = `
 .adr{height:100%;display:flex;min-height:0;color:var(--ui-text-primary);font-size:13px}
 .adr-rail{width:232px;flex-shrink:0;border-right:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;min-height:0}
-.adr-rail-head{display:flex;align-items:center;gap:8px;padding:16px 14px 8px}
-.adr-rail-head h2{font-size:15px;font-weight:600;margin:0;flex:1}
+.adr-title{font-size:15px;font-weight:600;margin:0;padding:16px 14px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.adr-rail-head{display:flex;align-items:center;gap:8px;padding:8px 14px 8px}
+.adr-rail-head h2{font-size:13px;font-weight:600;margin:0;flex:1}
 .adr-drives{flex:1;overflow-y:auto;padding:2px 8px 8px}
 .adr-drive{display:flex;align-items:flex-start;gap:8px;padding:7px 8px;border-radius:7px;cursor:pointer}
 .adr-drive:hover{background:var(--ui-bg-secondary)}
@@ -99375,6 +99384,7 @@ var CSS2 = `
 .adr-drive-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
 .adr-drive-label{font-weight:600;display:flex;align-items:center;gap:6px}
 .adr-drive-path{font-size:11px;color:var(--ui-text-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.adr-drive-why{font-size:11px;line-height:15px;color:var(--ui-text-secondary)}
 .adr-dot{width:6px;height:6px;border-radius:50%;background:var(--ui-text-quaternary);flex-shrink:0}
 .adr-dot[data-state=ok]{background:var(--ui-success,#3fa66a)}
 .adr-dot[data-state=missing]{background:var(--ui-destructive,#d9534f)}
@@ -99473,8 +99483,11 @@ var CSS2 = `
 .adr-settings td,.adr-settings th{text-align:left;padding:4px 12px 4px 0;vertical-align:top}
 .adr-settings th{color:var(--ui-text-tertiary);font-weight:500}
 .adr-settings code{font-size:11.5px}
-.adr-mode{white-space:nowrap;font-size:10px;font-weight:500;padding:0 5px;border-radius:4px;border:1px solid var(--ui-stroke-secondary);color:var(--ui-text-tertiary)}
+.adr-mode{font-family:inherit;line-height:inherit;white-space:nowrap;font-size:10px;font-weight:500;padding:0 5px;border-radius:4px;border:1px solid var(--ui-stroke-secondary);color:var(--ui-text-tertiary);background:transparent;cursor:pointer}
 .adr-mode[data-mode=write]{color:var(--ui-accent);border-color:var(--ui-accent)}
+.adr-mode:hover:not(:disabled){background:var(--ui-bg-tertiary,var(--ui-bg-secondary))}
+.adr-mode:focus-visible{outline:2px solid var(--ui-accent)}
+.adr-mode:disabled{cursor:default}
 .adr-tool{font:inherit;font-size:11.5px;padding:2px 6px;border-radius:5px;border:0;background:transparent;color:var(--ui-text-secondary);cursor:pointer;white-space:nowrap}
 .adr-tool:hover{background:var(--ui-bg-secondary);color:var(--ui-text-primary)}
 .adr-drop{outline:2px dashed var(--ui-accent);outline-offset:-4px}
@@ -100386,7 +100399,7 @@ function NoteView({ ctx, item, drive, nav, onClose, view }) {
       onClick: () => go2.external(n3.obsidian_url),
       children: "Copy Obsidian link"
     }, "o"),
-    drive?.writable && jsx(Button2, { size: "sm", variant: "outline", onClick: () => nav.open({ ...item, edit: true }), children: "Edit" }, "e")
+    drive?.writable && n3?.editable !== false && jsx(Button2, { size: "sm", variant: "outline", onClick: () => nav.open({ ...item, edit: true }), children: "Edit" }, "e")
   ];
   let body;
   if (state?.error) body = jsx("div", { role: "alert", className: "adr-note", children: `Could not open this note: ${state.error}` });
@@ -100472,7 +100485,7 @@ function TrashView({ ctx, item, drive, nav, onClose }) {
           jsx("div", { className: "adr-name", title: e3.path, children: `${e3.dir ? "\u25B8 " : ""}${e3.name}` }),
           jsx("small", { children: `from /${parentOf(e3.path)} \xB7 deleted ${fmtTime(e3.deleted)} \xB7 removed ${new Date(e3.expires * 1e3).toLocaleDateString()}` })
         ] }),
-        drive?.writable && jsxs("div", { style: { display: "flex", gap: "4px" }, children: [
+        drive?.writable && state.data.writable !== false && jsxs("div", { style: { display: "flex", gap: "4px" }, children: [
           jsx(Button2, { size: "sm", variant: "outline", onClick: () => void restore(e3), children: "Restore" }),
           jsx(Button2, { size: "sm", variant: "ghost", onClick: () => purge(e3), children: "Delete" })
         ] })
@@ -100689,7 +100702,7 @@ function fileOps(ctx, drive, { onPreview, path, setSel }) {
   };
   return ops;
 }
-function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide }) {
+function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide, onMode }) {
   const pathKey = `path:${drive.key}`;
   const [path, setPath] = useState(() => ctx.storage.get(pathKey) || "");
   const [hidden, setHidden] = useState(false);
@@ -100707,7 +100720,11 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   const upload = useRef(null);
   const reqId = useRef(0);
   const searchId = useRef(0);
-  const writable = Boolean(drive.writable) && drive.type !== "hermes-config";
+  const access = state.data?.mode === drive.mode ? state.data : null;
+  const editable = Boolean(drive.writable) && access !== null && access.writable !== false;
+  const writable = editable && drive.type !== "hermes-config";
+  const refused = drive.mode === "write" && access?.writable === false ? access.readonly_reason : "";
+  const noTrash = access?.trash_reason || "";
   const isVault = drive.type === "vault";
   const go2 = useCallback((p2) => {
     searchId.current++;
@@ -100739,7 +100756,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   }, [ctx, drive.key, pathKey, hidden, go2]);
   useEffect(() => {
     void load(path);
-  }, [path, load, tick]);
+  }, [path, load, tick, drive.mode]);
   useEffect(() => {
     searchId.current++;
     setResults(null);
@@ -100755,7 +100772,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
   }, [drive.key]);
   const crumbs = path ? path.split("/") : [];
   const base = state.path === path && state.data?.abs || drive.root;
-  const itemFor = (e3) => ({ rel: path ? `${path}/${e3.name}` : e3.name, abs: `${base.replace(/\/$/, "")}/${e3.name}`, dir: e3.dir, size: e3.size });
+  const itemFor = (e3) => ({ rel: path ? `${path}/${e3.name}` : e3.name, abs: `${base.replace(/\/$/, "")}/${e3.name}`, dir: e3.dir, size: e3.size, mount: e3.mount });
   const ops = useMemo(() => fileOps(ctx, drive, { onPreview, path, setSel }), [ctx, drive, onPreview, path]);
   const preview = (it3) => onPreview({ root: drive.key, rel: it3.rel, abs: it3.abs, name: it3.rel.split("/").pop(), size: it3.size });
   const viewable = (rel) => PREVIEWABLE.test(rel) || TEXTUAL.test(rel);
@@ -100766,12 +100783,12 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     if (lp) void act.open(lp);
     else void act.insert(it3.abs);
   };
-  const menuItems = ({ rel, abs, dir, size, here }) => {
+  const menuItems = ({ rel, abs, dir, size, here, mount }) => {
     const lp = toLocal(drive.local, rel);
     const items = [];
     if (dir && !here) items.push({ label: "Open", run: () => go2(rel) });
     if (!dir && viewable(rel)) items.push({ label: isVault && NOTE.test(rel) ? "Open note" : "Preview", run: () => preview({ rel, abs, dir, size }) });
-    if (!dir && TEXTUAL.test(rel) && drive.writable) items.push({ label: "Edit", run: () => ops.edit({ rel, abs }) });
+    if (!dir && TEXTUAL.test(rel) && editable) items.push({ label: "Edit", run: () => ops.edit({ rel, abs }) });
     items.push(
       { label: "Open on this computer", disabled: !lp, why: NO_LOCAL, hint: lp, run: () => act.open(lp) },
       { label: REVEAL_LABEL, disabled: !lp, why: NO_LOCAL, hint: lp, run: () => act.reveal(lp) },
@@ -100780,14 +100797,14 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
       { label: "Copy path", hint: abs, run: () => act.copy(abs) },
       { label: "Copy local path", disabled: !lp, why: NO_LOCAL, hint: lp, run: () => act.copy(lp) }
     );
-    if (writable && !here) {
+    if (writable && !here && !mount) {
       const it3 = { rel, abs, dir };
       items.push(
         "-",
         { label: "Rename\u2026", hint: "F2", run: () => ops.rename(it3) },
         { label: "Move\u2026", run: () => ops.move(it3) },
         { label: "Copy\u2026", run: () => ops.copy(it3) },
-        { label: "Move to trash", hint: "Delete", run: () => ops.remove(it3) }
+        { label: "Move to trash", hint: "Delete", disabled: Boolean(noTrash), why: noTrash, run: () => ops.remove(it3) }
       );
     }
     if (here) {
@@ -100825,8 +100842,8 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     }
   };
   const onKeyDown = (ev) => {
-    if (!sel || !writable || ev.target !== ev.currentTarget) return;
-    if (ev.key === "Delete") {
+    if (!sel || sel.mount || !writable || ev.target !== ev.currentTarget) return;
+    if (ev.key === "Delete" && !noTrash) {
       ev.preventDefault();
       ops.remove(sel);
     }
@@ -100867,12 +100884,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
         jsx("span", { className: "adr-crumb", onClick: () => go2(crumbs.slice(0, i3 + 1).join("/")), children: c3 }, `c${i3}`)
       ])
     ] }),
-    jsx("span", {
-      className: "adr-mode",
-      "data-mode": drive.mode,
-      title: drive.mode === "write" ? "This drive can be changed (mode: write)" : "This drive is read-only (set mode: write in its settings to change files)",
-      children: modeLabel
-    }),
+    jsx(ModeSwitch, { drive, onMode, label: modeLabel }),
     !collapsed && state.loading && jsx(GlyphSpinner, { ariaLabel: "Loading" }),
     !collapsed && writable && jsx("button", { className: "adr-tool", title: "New file", onClick: ops.newFile, children: "+ File" }),
     !collapsed && writable && jsx("button", { className: "adr-tool", title: "New folder", onClick: ops.newFolder, children: "+ Folder" }),
@@ -101054,7 +101066,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     selSize && jsx("span", { className: "adr-size", title: "File size", children: selSize }),
     sel.dir && jsx(Button2, { size: "sm", variant: "ghost", onClick: () => go2(sel.rel), children: "Open" }),
     !sel.dir && viewable(sel.rel) && jsx(Button2, { size: "sm", variant: "ghost", onClick: () => preview(sel), children: "Preview" }),
-    !sel.dir && TEXTUAL.test(sel.rel) && drive.writable && jsx(Button2, { size: "sm", variant: "ghost", onClick: () => ops.edit(sel), children: "Edit" }),
+    !sel.dir && TEXTUAL.test(sel.rel) && editable && jsx(Button2, { size: "sm", variant: "ghost", onClick: () => ops.edit(sel), children: "Edit" }),
     jsx(Button2, {
       size: "sm",
       variant: "ghost",
@@ -101073,11 +101085,12 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     }),
     jsx(Button2, { size: "sm", variant: "outline", onClick: () => act.insert(sel.abs), children: "Insert in chat" }),
     jsx(Button2, { size: "sm", variant: "ghost", onClick: () => act.copy(sel.abs), children: "Copy path" }),
-    writable && jsx(Button2, { size: "sm", variant: "ghost", title: "Rename (F2)", onClick: () => ops.rename(sel), children: "Rename" }),
-    writable && jsx(Button2, { size: "sm", variant: "ghost", title: "Move to trash (Delete)", onClick: () => ops.remove(sel), children: "Delete" })
+    writable && !sel.mount && jsx(Button2, { size: "sm", variant: "ghost", title: "Rename (F2)", onClick: () => ops.rename(sel), children: "Rename" }),
+    writable && !sel.mount && jsx(Button2, { size: "sm", variant: "ghost", disabled: Boolean(noTrash), title: noTrash || "Move to trash (Delete)", onClick: () => ops.remove(sel), children: "Delete" })
   ] });
   return jsxs("section", { className: "adr-sec", "data-collapsed": Boolean(collapsed), style, children: [
     head,
+    !collapsed && refused && jsx("div", { role: "status", className: "adr-banner", children: `No changes here: ${refused}.` }),
     !collapsed && jsx("div", {
       className: `adr-body${dropping ? " adr-drop" : ""}`,
       tabIndex: 0,
@@ -101090,7 +101103,7 @@ function Browser({ ctx, drive, style, onPreview, collapsed, onFold, side, onSide
     menu && !collapsed && jsx(ContextMenu, { menu, onClose: closeMenu })
   ] });
 }
-function Stack({ ctx, drives, onPreview, collapsed, onFold, side, onSide, browserLayout }) {
+function Stack({ ctx, drives, onPreview, collapsed, onFold, onSide, onMode, side, browserLayout }) {
   const horizontal = browserLayout === "side-by-side";
   const splitKey = `${horizontal ? "split-horizontal" : "split"}:${drives.map((d3) => d3.key).join("|")}`;
   const [weights, setWeights] = useState(() => storedWeights(ctx.storage.get(splitKey), drives.length));
@@ -101128,13 +101141,14 @@ function Stack({ ctx, drives, onPreview, collapsed, onFold, side, onSide, browse
       style: { flex: flex[i3] },
       collapsed: folded[i3],
       onFold: () => onFold(d3.key),
+      onMode,
       side,
       onSide: onSide ? () => onSide(d3.key) : null
     }, d3.key));
   });
   return jsx("div", { className: "adr-stack", "data-layout": browserLayout, children });
 }
-function Panes({ ctx, drives, right, onPreview, collapsed, onFold, onSide, browserLayout }) {
+function Panes({ ctx, drives, right, onPreview, collapsed, onFold, onSide, onMode, browserLayout }) {
   const { left: leftKeys, right: rightKeys } = splitPanes(drives.map((d3) => d3.key), right);
   const byKey = new Map(drives.map((d3) => [d3.key, d3]));
   const leftDrives = leftKeys.map((k3) => byKey.get(k3));
@@ -101155,7 +101169,7 @@ function Panes({ ctx, drives, right, onPreview, collapsed, onFold, onSide, brows
     setShare(0.5);
     ctx.storage.set("pane", 0.5);
   };
-  const common = { ctx, onPreview, collapsed, onFold, browserLayout };
+  const common = { ctx, onPreview, collapsed, onFold, browserLayout, onMode };
   if (!split) {
     return jsx("div", { ref: box, className: "adr-panes", children: jsx("div", {
       className: "adr-pane",
@@ -101182,13 +101196,17 @@ function Panes({ ctx, drives, right, onPreview, collapsed, onFold, onSide, brows
 function useDrives(ctx) {
   const [state, setState] = useState({ drives: null, error: null });
   const [status, setStatus] = useState({});
+  const [blocked, setBlocked] = useState({});
   const load = useCallback(async () => {
     try {
       const data = unwrap(await ctx.rest("/roots"));
-      const next = (Array.isArray(data?.roots) ? data.roots : []).map((r3) => ({ ...r3, trash_days: data.trash_days }));
+      const next = (Array.isArray(data?.roots) ? data.roots : []).map((r3) => ({ ...r3, trash_days: data.trash_days, locked: data.shared_readonly === true }));
       setState((cur) => JSON.stringify(cur.drives) === JSON.stringify(next) && !cur.error ? cur : { drives: next, error: null });
       for (const d3 of next) {
-        ctx.rest(`/root?root=${encodeURIComponent(d3.key)}`).then(unwrap).then((r3) => setStatus((s3) => ({ ...s3, [d3.key]: r3?.exists ? "ok" : "missing" }))).catch(() => setStatus((s3) => ({ ...s3, [d3.key]: "missing" })));
+        ctx.rest(`/root?root=${encodeURIComponent(d3.key)}`).then(unwrap).then((r3) => {
+          setStatus((s3) => ({ ...s3, [d3.key]: r3?.exists ? "ok" : "missing" }));
+          setBlocked((s3) => ({ ...s3, [d3.key]: r3?.exists && d3.mode === "write" && r3.readonly_reason || "" }));
+        }).catch(() => setStatus((s3) => ({ ...s3, [d3.key]: "missing" })));
       }
     } catch (err) {
       setState((cur) => ({ drives: cur.drives, error: String(err?.message || err) }));
@@ -101198,11 +101216,12 @@ function useDrives(ctx) {
     void load();
     return ctx.addEventListener(window, "focus", () => void load());
   }, [ctx, load]);
-  return { ...state, status, reload: load };
+  return { ...state, status, blocked, reload: load };
 }
 function LocationManager({ ctx, onChange }) {
   const [roots, setRoots] = useState(null);
   const [rawRoots, setRawRoots] = useState(null);
+  const [modes, setModes] = useState([]);
   const [locked, setLocked] = useState(false);
   const [editor, setEditor] = useState(null);
   const [error, setError] = useState("");
@@ -101214,6 +101233,7 @@ function LocationManager({ ctx, onChange }) {
     const stable = stabilizeLocations(raw, data.root_keys || []);
     setRawRoots(raw);
     setRoots(stable);
+    setModes(data.root_modes || []);
     setLocked(data.shared_readonly === true);
     $settings.set(data.settings);
   }, [ctx]);
@@ -101253,21 +101273,24 @@ function LocationManager({ ctx, onChange }) {
     setBusy(false);
     await persist([...roots, item]);
   };
+  const modeOf = (index) => modes[index] || roots[index]?.mode || "read";
   const open = (index) => {
     const original = index == null ? null : roots[index];
     const item = typeof original === "string" ? { path: original } : original || {};
     const local = item.local;
     const mapped = typeof local === "string" ? local : typeof local?.[OS] === "string" ? local[OS] : local?.[OS]?.[""] || "";
-    setEditor({ index, label: item.label || "", path: item.path || "", type: item.type || "files", mode: item.mode || "read", localPath: mapped, localChanged: false });
+    setEditor({ index, label: item.label || "", path: item.path || "", type: item.type || "files", mode: index == null ? "read" : modeOf(index), localPath: mapped, localChanged: false });
   };
   const update = (name, value) => setEditor((e3) => ({ ...e3, [name]: value }));
-  const confirmWrite = () => window.confirm("Enable read/write access? Files in this location can be changed. Direct edits to skills bypass Hermes skill approval.");
   const save = async (ev) => {
     ev.preventDefault();
     if (busy || !editor || !roots) return;
     const original = editor.index == null ? null : roots[editor.index];
-    if (editor.mode === "write" && (typeof original !== "object" || original?.mode !== "write" || original?.path !== editor.path || original?.type !== editor.type) && !confirmWrite(editor)) return;
-    const changes2 = { label: editor.label, path: editor.path, type: editor.type, mode: editor.mode };
+    const retyped = (original?.type || "files") !== editor.type;
+    const switched = !original || retyped || modeOf(editor.index) !== editor.mode;
+    if (editor.mode === "write" && (switched || original?.path !== editor.path) && !confirmWrite()) return;
+    const changes2 = { label: editor.label, path: editor.path, type: editor.type };
+    if (switched || original?.mode) changes2.mode = editor.mode;
     if (editor.localChanged || !original && editor.localPath) changes2.localPath = editor.localPath;
     const item = editLocation(original, changes2, OS);
     setBusy(true);
@@ -101321,10 +101344,10 @@ function LocationManager({ ctx, onChange }) {
         jsxs("label", { children: [jsx("input", {
           type: "checkbox",
           role: "switch",
-          checked: item.mode === "write",
+          checked: modeOf(i3) === "write",
           disabled: busy || locked || item.type === "hermes-soul",
           onChange: (e3) => {
-            if (e3.target.checked && !confirmWrite(item)) return;
+            if (e3.target.checked && !confirmWrite()) return;
             const next = roots.slice();
             next[i3] = editLocation(root, { mode: e3.target.checked ? "write" : "read" }, OS);
             void persist(next);
@@ -101344,6 +101367,49 @@ function LocationManager({ ctx, onChange }) {
       jsx(Button2, { type: "button", size: "sm", disabled: busy, onClick: () => setEditor(null), children: "Cancel" })
     ] })
   ] });
+}
+function confirmWrite() {
+  return window.confirm("Enable read/write access? Files in this location can be changed. Direct edits to skills bypass Hermes skill approval.");
+}
+async function changeDriveMode(ctx, drive, enabled, reload) {
+  if (enabled && !confirmWrite()) return;
+  try {
+    const data = okOrThrow(await ctx.rest("/settings"));
+    if (data.shared_readonly) throw new Error("Shared locations are read-only here. Edit them in the root profile.");
+    const raw = Array.isArray(data.settings?.roots) ? data.settings.roots : [];
+    const roots = stabilizeLocations(raw, data.root_keys || []);
+    const index = roots.findIndex((_3, i3) => data.root_keys[i3] === drive.key);
+    if (index < 0) throw new Error("The drive list changed. Reload it and try again.");
+    roots[index] = editLocation(roots[index], { mode: enabled ? "write" : "read" }, OS);
+    await post(ctx, "/settings", { settings: { roots }, expected_roots: raw });
+  } catch (err) {
+    host.notify({ kind: "error", message: String(err?.message || err) });
+  }
+  await reload();
+}
+function ModeSwitch({ drive, onMode, label }) {
+  const [busy, setBusy] = useState(false);
+  const write = drive.mode === "write";
+  const fixed = drive.type === "hermes-soul" ? "A SOUL drive is always read-only" : drive.locked ? "Shared drives are switched in the root profile" : "";
+  const title = fixed || (write ? "Switch this drive to read-only" : "Switch this drive to read/write");
+  return jsx("button", {
+    type: "button",
+    className: "adr-mode",
+    "data-mode": drive.mode,
+    disabled: busy || Boolean(fixed),
+    title,
+    "aria-label": `${drive.label} is ${write ? "read/write" : "read-only"}. ${title}`,
+    onClick: async (ev) => {
+      ev.stopPropagation();
+      setBusy(true);
+      try {
+        await onMode(drive, !write);
+      } finally {
+        setBusy(false);
+      }
+    },
+    children: label
+  });
 }
 function useLayoutPreferences(ctx) {
   const [layout, setLayout] = useState(() => ({ ...layoutPreferences(), ...viewerPreferences() }));
@@ -101436,7 +101502,10 @@ function useRememberedSize(ctx, key, base) {
   }];
 }
 function DrivePage({ ctx }) {
-  const { drives, error, status, reload } = useDrives(ctx);
+  const { drives, error, status, blocked, reload } = useDrives(ctx);
+  const name = useValue($settings).sidebar_name || NAME2;
+  const openSettings = () => leaveEdits(() => host.navigate(pluginSettingsHref(ID)));
+  const onMode = (drive, enabled) => changeDriveMode(ctx, drive, enabled, reload);
   useEffect(() => {
     let active2 = true;
     const loadSettings = () => {
@@ -101512,6 +101581,7 @@ function DrivePage({ ctx }) {
   if (!drives.length) {
     return jsx("div", { className: "adr", children: jsxs("div", { className: "adr-center", children: [
       jsx(EmptyState, { title: "No drives yet", description: "Add a location to get started." }),
+      jsx(Button2, { size: "sm", variant: "outline", onClick: openSettings, children: "Settings" }),
       jsx(LocationManager, { ctx, onChange: reload })
     ] }) });
   }
@@ -101529,8 +101599,17 @@ function DrivePage({ ctx }) {
   const moveSide = (key) => setRight(sideOf(key) === "right" ? panes.right.filter((k3) => k3 !== key) : [...panes.right, key]);
   const toggleSplit = () => setRight(isSplit ? [] : [visible[visible.length - 1].key]);
   const rail = jsxs("aside", { className: "adr-rail", children: [
+    jsx("h1", { className: "adr-title", title: name, children: name }),
     jsxs("div", { className: "adr-rail-head", children: [
       jsx("h2", { children: "Drives" }),
+      jsx(Button2, {
+        size: "sm",
+        variant: "ghost",
+        title: "Advanced Drive settings",
+        "aria-label": "Advanced Drive settings",
+        onClick: openSettings,
+        children: "\u2699"
+      }),
       visible.length > 1 && jsx(Button2, {
         size: "sm",
         variant: "ghost",
@@ -101569,14 +101648,14 @@ function DrivePage({ ctx }) {
                 title: { ok: "Reachable", missing: "Not reachable right now" }[status[d3.key]] || "Checking"
               }),
               d3.label,
-              jsx("span", {
-                className: "adr-mode",
-                "data-mode": d3.mode,
-                title: d3.mode === "write" ? "Files can be changed" : "Read-only",
-                children: [d3.type === "vault" ? "vault" : d3.type === "hermes-config" ? "config" : "", d3.mode === "write" ? "write" : "read"].filter(Boolean).join(" \xB7 ")
+              jsx(ModeSwitch, {
+                drive: d3,
+                onMode,
+                label: [d3.type === "vault" ? "vault" : d3.type === "hermes-config" ? "config" : "", d3.mode === "write" ? "write" : "read"].filter(Boolean).join(" \xB7 ")
               })
             ] }),
-            jsx("span", { className: "adr-drive-path", title: d3.root, children: d3.root })
+            jsx("span", { className: "adr-drive-path", title: d3.root, children: d3.root }),
+            blocked[d3.key] && jsx("span", { className: "adr-drive-why", children: `No changes in its top folder: ${blocked[d3.key]}.` })
           ] })
         ]
       }, d3.key);
@@ -101600,7 +101679,8 @@ function DrivePage({ ctx }) {
             onPreview: setPreview,
             collapsed,
             onFold: (key) => setCollapsed(toggleKey(collapsed, key)),
-            onSide: moveSide
+            onSide: moveSide,
+            onMode
           })
         }),
         showViewer && jsx(Divider, { vertical: layout.viewer !== "below", onDrag: resizeViewer, onReset: resetViewer }),
@@ -101622,21 +101702,25 @@ function SettingsPage({ ctx }) {
   const [layout, updateLayout, layoutError] = useLayoutPreferences(ctx);
   const { drives, error, reload } = useDrives(ctx);
   const [draft, setDraft] = useState(null);
+  const [stored, setStored] = useState(null);
+  const [revision, setRevision] = useState(0);
   const [source, setSource] = useState("");
   const [sharedReadonly, setSharedReadonly] = useState(false);
   const [settingsError, setSettingsError] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  const show = (data) => {
+    setDraft(settingsDraft(data.settings));
+    setStored(settingsDraft(data.settings));
+    setSource(data.source || "");
+    setSharedReadonly(data.shared_readonly === true);
+    $settings.set(data.settings);
+  };
   useEffect(() => {
     let active = true;
     ctx.rest("/settings").then(okOrThrow).then((data) => {
       if (!data?.settings || typeof data.settings !== "object") throw new Error("Invalid settings response");
-      if (active) {
-        setDraft(settingsDraft(data.settings));
-        setSource(data.source || "");
-        setSharedReadonly(data.shared_readonly === true);
-        $settings.set(data.settings);
-      }
+      if (active) show(data);
     }).catch((e3) => {
       if (active) setSettingsError(String(e3?.message || e3));
     });
@@ -101654,16 +101738,18 @@ function SettingsPage({ ctx }) {
     setSettingsError("");
     setSaved(false);
     try {
-      const patch = settingsPatch(draft, sharedReadonly);
+      const patch = settingsPatch(draft, sharedReadonly, stored);
+      if (patch.default_mode === "write" && !window.confirm("Make every drive without its own mode read/write? Files in those drives can then be changed. Drives switched to read-only stay read-only, and so do SOUL drives and a Hermes config drive without its own write mode. Direct edits to skills bypass Hermes skill approval.")) return;
       setBusy(true);
       await post(ctx, "/settings", { settings: patch });
       const data = okOrThrow(await ctx.rest("/settings"));
       if (!data?.settings || typeof data.settings !== "object") throw new Error("Invalid settings response");
-      setDraft(settingsDraft(data.settings));
-      setSource(data.source || "");
-      setSharedReadonly(data.shared_readonly === true);
-      $settings.set(data.settings);
+      show(data);
       setSaved(true);
+      if (patch.default_mode || patch.shared_settings !== stored.shared_settings) {
+        setRevision((n3) => n3 + 1);
+        void reload?.();
+      }
     } catch (e3) {
       setSettingsError(String(e3?.message || e3));
     } finally {
@@ -101707,7 +101793,31 @@ function SettingsPage({ ctx }) {
     draft && jsxs("form", { className: "adr-settings", onSubmit: save, children: [
       source && jsx("p", { children: `Settings source: ${String(source)}` }),
       check("shared_settings", "Use shared settings for drives and limits"),
-      sharedLocked && jsx("p", { children: "The shared settings file is read-only. Maximum entries and trash retention cannot be changed while sharing is on. Turn sharing off to edit local values." }),
+      jsxs("label", { children: [
+        `Name in the sidebar and on the page (optional, up to ${MAX_NAME} characters)`,
+        jsx("input", {
+          className: "adr-input",
+          value: draft.sidebar_name,
+          maxLength: MAX_NAME,
+          placeholder: "Advanced Drive",
+          disabled: busy,
+          onChange: (ev) => update("sidebar_name", ev.target.value)
+        })
+      ] }),
+      jsxs("label", { children: [
+        "Default access for drives without their own mode",
+        jsx("select", {
+          className: "adr-input",
+          value: draft.default_mode,
+          disabled: busy || sharedLocked,
+          onChange: (ev) => update("default_mode", ev.target.value),
+          children: [
+            jsx("option", { value: "read", children: "Read-only" }),
+            jsx("option", { value: "write", children: "Read/write" })
+          ]
+        })
+      ] }),
+      sharedLocked && jsx("p", { children: "The shared settings file is read-only. Default access, maximum entries and trash retention cannot be changed while sharing is on. Turn sharing off to edit local values." }),
       number("max_entries", "Maximum entries per folder (50\u201320000)", 50, 2e4),
       number("trash_days", "Trash retention in days (1\u2013365)", 1, 365),
       check("single_click_files", "Open files with a single click"),
@@ -101727,7 +101837,7 @@ function SettingsPage({ ctx }) {
       saved && jsx("p", { role: "status", children: "Settings saved." })
     ] }),
     jsx("h3", { children: "Drives for this profile" }),
-    jsx(LocationManager, { ctx, onChange: reload }),
+    jsx(LocationManager, { ctx, onChange: reload }, revision),
     error && jsx("p", { children: `The backend did not answer: ${error}` }),
     drives && !drives.length && jsx("p", { children: "None configured yet." }),
     drives && drives.length > 0 && jsx("table", { children: jsxs("tbody", { children: [
@@ -101748,7 +101858,7 @@ function SettingsPage({ ctx }) {
     ] }) }),
     jsx("p", { children: CONFIG_HINT }),
     jsx("h3", { children: "Read and write" }),
-    jsx("p", { children: "Drives are read-only unless their entry says mode: write, and the backend refuses every change to a read-only drive. A write drive gets new file and folder, rename, move, copy, upload and in-place text editing; Delete moves an item into the drive's own trash folder, where it can be restored until trash_days pass. Saves are refused when the file changed since it was opened, and show the difference instead." }),
+    jsx("p", { children: "A drive's own mode always wins; a drive without one uses the default access above, which is read-only unless you change it. SOUL drives are always read-only and a Hermes config drive needs its own mode: write. The backend refuses every change to a read-only drive. A write drive gets new file and folder, rename, move, copy, upload and in-place text editing; Delete moves an item into the drive's own trash folder, where it can be restored until trash_days pass. Saves are refused when the file changed since it was opened, and show the difference instead." }),
     jsx("h3", { children: "Vault and Hermes config drives" }),
     jsx("p", { children: "type: vault renders Obsidian notes with wikilinks, backlinks and embedded images (without a path it uses this profile's WIKI_PATH). type: hermes-config lists this profile's own YAML and JSON files, never .env, auth.json or credential files; secret values show as __hidden_N__ and keep their value when left as they are; a save that does not parse is refused, and generated files such as SOUL.md open read-only." }),
     jsx("h3", { children: "Opening files on this computer" }),
@@ -101774,9 +101884,23 @@ var plugin_src_default = {
     const unsub = host.state.focusedStoredSessionId.subscribe?.(remember) || (() => {
     });
     ctx.onDispose(() => unsub());
+    const render = () => jsx(DrivePage, { ctx });
+    let shownName = null;
+    const showName = (custom) => {
+      const label = custom || NAME2;
+      if (label === shownName) return;
+      shownName = label;
+      ctx.registerMany([
+        { id: "page", area: ROUTES_AREA, title: label, data: { path: PATH }, render },
+        { id: "nav", area: SIDEBAR_NAV_AREA, order: 54, data: { path: PATH, label, codicon: "folder" } }
+      ]);
+    };
+    showName("");
+    const unsubName = $settings.subscribe((s3) => {
+      if (s3?.sidebar_name !== void 0) showName(s3.sidebar_name);
+    });
+    ctx.onDispose(() => unsubName());
     ctx.registerMany([
-      { id: "page", area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(DrivePage, { ctx }) },
-      { id: "nav", area: SIDEBAR_NAV_AREA, order: 54, data: { path: PATH, label: "Advanced Drive", codicon: "folder" } },
       { id: "open", area: PALETTE_AREA, data: {
         id: `${ID}.open`,
         label: "Open Advanced Drive",
@@ -101791,7 +101915,9 @@ var plugin_src_default = {
     const syncPalette = async () => {
       let drives;
       try {
-        drives = unwrap(await ctx.rest("/roots"))?.roots || [];
+        const data = unwrap(await ctx.rest("/roots"));
+        drives = data?.roots || [];
+        showName(data?.sidebar_name);
       } catch {
         return;
       }

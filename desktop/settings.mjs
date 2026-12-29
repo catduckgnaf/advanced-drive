@@ -1,8 +1,12 @@
+export const MAX_NAME = 40   // the sidebar name, as the backend cuts it
+
 // The settings endpoint accepts a partial settings object, leaving roots and unknown keys intact.
 export function settingsDraft(settings = {}) {
   return {
     max_entries: String(settings.max_entries ?? 2000),
     trash_days: String(settings.trash_days ?? 30),
+    default_mode: settings.default_mode === 'write' ? 'write' : 'read',
+    sidebar_name: String(settings.sidebar_name ?? ''),
     shared_settings: settings.shared_settings === true,
     single_click_files: settings.single_click_files === true,
     single_click_folders: settings.single_click_folders === true,
@@ -10,7 +14,9 @@ export function settingsDraft(settings = {}) {
   }
 }
 
-export function settingsPatch(draft, sharedReadonly = false) {
+// `stored` is the draft as it was loaded. The name and the default access are sent only when they were changed, so
+// turning sharing off never copies the root profile's default access into this profile.
+export function settingsPatch(draft, sharedReadonly = false, stored = {}) {
   const integer = (value, name, min, max) => {
     if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max)
       throw new Error(`${name} must be an integer from ${min} to ${max}.`)
@@ -21,10 +27,13 @@ export function settingsPatch(draft, sharedReadonly = false) {
   if (!generated || Array.isArray(generated) || typeof generated !== 'object' ||
       Object.values(generated).some(v => typeof v !== 'string'))
     throw new Error('Generated files must be a JSON object mapping file names to descriptions.')
+  if (!['read', 'write'].includes(draft.default_mode)) throw new Error('Default access must be read-only or read/write.')
   const patch = { shared_settings: draft.shared_settings,
     single_click_files: draft.single_click_files, single_click_folders: draft.single_click_folders,
     generated_files: generated }
+  if (draft.sidebar_name !== stored.sidebar_name) patch.sidebar_name = draft.sidebar_name.trim().slice(0, MAX_NAME)
   if (!(sharedReadonly && draft.shared_settings)) {
+    if (draft.default_mode !== stored.default_mode) patch.default_mode = draft.default_mode
     patch.max_entries = integer(draft.max_entries, 'Maximum entries', 50, 20000)
     patch.trash_days = integer(draft.trash_days, 'Trash days', 1, 365)
   }

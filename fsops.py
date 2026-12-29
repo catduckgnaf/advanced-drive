@@ -1,9 +1,9 @@
-"""File operations for drives set to ``mode: write``: new file, new folder, rename, move, copy, delete to the
-drive's trash and restore, upload, and saving text in place.
+"""File operations for drives whose effective mode is ``write``: new file, new folder, rename, move, copy, delete
+to the drive's trash and restore, upload, and saving text in place.
 
-Every operation is refused unless the drive's settings say ``mode: write``; the page hiding a button is not the
-guard, this module is. Paths are cleaned like reads (no ``..``, no NUL), and then walked from the drive's real
-folder one segment at a time with ``O_NOFOLLOW`` directory descriptors: a write never passes through a symlink,
+Every operation is refused unless ``core`` resolves the drive's mode to ``write`` (its own ``mode``, else the
+``default_mode`` setting); the page hiding a button is not the guard, this module is. Paths are cleaned like
+reads (no ``..``, no NUL), and then walked from the drive's real folder one segment at a time with ``O_NOFOLLOW`` directory descriptors: a write never passes through a symlink,
 inside the drive or out of it, and never into a folder on another filesystem (a mount point the drive does not
 own). The drive's trash folder is never a source or target of an ordinary operation.
 
@@ -170,6 +170,48 @@ class Folder:
 def _target(root: Root, rel: Any, create_parents: bool = False) -> tuple[Folder, str]:
     parts = _parts(rel)
     return Folder(root, parts[:-1], create=create_parents), parts[-1]
+
+
+def folder_refusal(root: Root, rel: Any = "") -> Optional[str]:
+    """Why a write in folder ``rel`` would be refused, or ``None``. It opens the folder the way a write does, so
+    the page offers no button for a write that a link, another filesystem or the folder's permissions stop."""
+    if not root.writable:
+        return f"{root.label} is read-only"
+    if not CAN_WRITE:
+        return "writing needs a gateway host with POSIX file APIs"
+    try:
+        with Folder(root, _parts(rel, allow_root=True)) as folder:
+            if os.access(".", os.W_OK | os.X_OK, dir_fd=folder.fd):
+                return None
+    except DriveError as exc:
+        return exc.message
+    except OSError:
+        pass
+    return "the gateway user cannot write to this folder"
+
+
+def trash_refusal(root: Root) -> Optional[str]:
+    """Why Delete would be refused, or ``None``: the trash sits in the drive's top folder, which may not take
+    writes even where a folder inside it does."""
+    try:
+        with Folder(root, []) as top:
+            st = top.lstat(core.TRASH)
+            if st is not None and (not _is_dir(st) or st.st_dev != top.dev):
+                return "the drive's trash folder is a link or on another filesystem"
+            if os.access("." if st is None else core.TRASH, os.W_OK | os.X_OK, dir_fd=top.fd):
+                return None
+    except DriveError as exc:
+        return exc.message
+    except OSError:
+        pass
+    return "the gateway user cannot write to this drive's trash folder"
+
+
+def write_access(root: Root, rel: Any) -> dict:
+    """What a listing tells the page about writes in the folder it shows."""
+    reason = folder_refusal(root, rel)
+    return {"writable": reason is None, "readonly_reason": reason,
+            "trash_reason": trash_refusal(root) if reason is None else None}
 
 
 def _fsync_dir(fd: int) -> None:
@@ -346,6 +388,8 @@ def read_text(key: str, rel: Any) -> dict:
         reason = "not valid UTF-8, so it is not edited here"
     elif str(target) != str(Path(os.path.realpath(root.path)).joinpath(*rel.split("/"))):
         reason = "reached through a link; links are not written through"
+    else:
+        reason = folder_refusal(root, rel.rpartition("/")[0])
     hidden = 0
     if root.kind == "hermes-config":
         from . import configdrive
@@ -743,7 +787,8 @@ def trash_list(key: str) -> dict:
         out.append({"id": entry_id, "path": meta["path"], "name": meta["path"].rsplit("/", 1)[-1],
                     "dir": bool(meta.get("dir")), "size": meta.get("size"), "deleted": deleted,
                     "expires": int(entry_id[:10]) + days * 86400})
-    return {"ok": True, "entries": out, "days": days}
+    writable = root.writable and CAN_WRITE and trash_refusal(root) is None
+    return {"ok": True, "entries": out, "days": days, "writable": writable}
 
 
 @_guard

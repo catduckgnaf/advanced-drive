@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { settingsDraft, settingsPatch, shouldActivate } from '../desktop/settings.mjs'
+import { MAX_NAME, settingsDraft, settingsPatch, shouldActivate } from '../desktop/settings.mjs'
 import { readFile } from 'node:fs/promises'
 
 // Exercise the actual SettingsPage and transport helpers with a tiny hook/JSX host.
@@ -17,7 +17,7 @@ async function mountSettings(response, options = {}) {
   }
   const useEffect = fn => { if (!mounted) effects.push(fn) }
   const jsx = (type, props) => ({ type, props })
-  const calls = []
+  const calls = [], confirmations = []
   const ctx = { rest: async (path, init) => {
     calls.push({ path, init })
     if (init?.method === 'POST') {
@@ -27,14 +27,15 @@ async function mountSettings(response, options = {}) {
     if (options.getError) throw new Error(options.getError)
     return response
   } }
-  const create = new Function('useState', 'useEffect', 'jsx', 'jsxs', 'useDrives', 'settingsDraft', 'settingsPatch', '$settings', 'Button', 'CONFIG_HINT', 'LocationManager', 'useLayoutPreferences', 'LayoutControls', 'ViewerControls',
+  const create = new Function('useState', 'useEffect', 'jsx', 'jsxs', 'useDrives', 'settingsDraft', 'settingsPatch', '$settings', 'Button', 'CONFIG_HINT', 'LocationManager', 'useLayoutPreferences', 'LayoutControls', 'ViewerControls', 'MAX_NAME', 'window',
     `${transport}\n${page}\nreturn SettingsPage`)
-  const component = create(useState, useEffect, jsx, jsx, () => ({ drives: [], error: '' }), settingsDraft, settingsPatch, { set() {} }, 'button', '', 'location-manager', () => [{}, () => {}, ''], 'layout-controls', 'viewer-controls')
+  const component = create(useState, useEffect, jsx, jsx, () => ({ drives: [], error: '' }), settingsDraft, settingsPatch, { set() {} }, 'button', '', 'location-manager', () => [{}, () => {}, ''], 'layout-controls', 'viewer-controls', MAX_NAME,
+    { confirm: message => { confirmations.push(message); return options.confirm !== false } })
   const render = () => { cursor = 0; return component({ ctx }) }
   render(); mounted = true
   effects.forEach(fn => fn())
   await new Promise(resolve => setImmediate(resolve))
-  return { render, calls }
+  return { render, calls, confirmations }
 }
 
 function nodes(tree) {
@@ -49,7 +50,7 @@ function text(tree) {
 function field(tree, prefix) {
   const label = nodes(tree).find(n => n.type === 'label' && text(n).includes(prefix))
   assert.ok(label, `missing ${prefix} label`)
-  const input = nodes(label).find(n => n.type === 'input')
+  const input = nodes(label).find(n => n.type === 'input' || n.type === 'select')
   assert.ok(input, `missing ${prefix} input`)
   return input
 }
@@ -105,6 +106,52 @@ test('turning sharing off makes both values editable even when the shared file i
   assert.equal(app.calls[1].init.body.settings.shared_settings, false)
   assert.equal(app.calls[1].init.body.settings.max_entries, 5000)
   assert.equal(app.calls[1].init.body.settings.trash_days, 10)
+})
+
+test('read/write default access is saved only after one confirmation', async () => {
+  const declined = await mountSettings(sharedResponse(false, false), { confirm: false })
+  assert.equal(field(declined.render(), 'Default access').props.value, 'read')
+  field(declined.render(), 'Default access').props.onChange({ target: { value: 'write' } })
+  await submit(declined.render())
+  assert.equal(declined.confirmations.length, 1)
+  assert.equal(declined.calls.length, 1, 'nothing is saved without the confirmation')
+
+  const app = await mountSettings(sharedResponse(false, false))
+  field(app.render(), 'Default access').props.onChange({ target: { value: 'write' } })
+  await submit(app.render())
+  assert.equal(app.calls[1].init.body.settings.default_mode, 'write')
+  assert.match(app.confirmations[0], /skills.*approval/i)
+})
+
+test('a stored read/write default asks nothing again, and going back to read-only needs no confirmation', async () => {
+  const response = sharedResponse(false, false)
+  response.settings.default_mode = 'write'
+  const app = await mountSettings(response)
+  await submit(app.render())
+  assert.equal(Object.hasOwn(app.calls[1].init.body.settings, 'default_mode'), false)
+  field(app.render(), 'Default access').props.onChange({ target: { value: 'read' } })
+  await submit(app.render())
+  assert.equal(app.calls[3].init.body.settings.default_mode, 'read')
+  assert.deepEqual(app.confirmations, [])
+})
+
+test('turning sharing off does not copy the root profile\'s default access', async () => {
+  const response = sharedResponse()
+  response.settings.default_mode = 'write'
+  const app = await mountSettings(response)
+  assert.equal(field(app.render(), 'Default access').props.disabled, true)
+  field(app.render(), 'Use shared').props.onChange({ target: { checked: false } })
+  await submit(app.render())
+  assert.equal(Object.hasOwn(app.calls[1].init.body.settings, 'default_mode'), false)
+  assert.deepEqual(app.confirmations, [])
+})
+
+test('the sidebar name is trimmed, limited and editable under sharing', async () => {
+  const app = await mountSettings(sharedResponse())
+  assert.equal(field(app.render(), 'Name in the sidebar').props.disabled, false)
+  field(app.render(), 'Name in the sidebar').props.onChange({ target: { value: `  Files ${'x'.repeat(90)}` } })
+  await submit(app.render())
+  assert.equal(app.calls[1].init.body.settings.sidebar_name, `Files ${'x'.repeat(90)}`.slice(0, MAX_NAME))
 })
 
 test('backend load and save errors are visible and never reported as saved', async () => {
