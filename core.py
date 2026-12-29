@@ -75,6 +75,7 @@ class Root(NamedTuple):
     mode: str = "read"          # the effective mode: the drive's own, else the default (see _mode)
     kind: str = "files"         # files | vault | hermes-config
     ignore: tuple = ()          # vault drives: fnmatch patterns left out
+    allow_mount_writes: bool = False  # filesystems mounted beneath this drive
 
     @property
     def writable(self) -> bool:
@@ -387,7 +388,8 @@ def parse_roots(raw: Any, default_mode: Any = "read") -> list[Root]:
         if isinstance(ignore, str):
             ignore = re.split(r"[\n;]", ignore)
         ignore = tuple(str(p).strip().strip("/") for p in ignore if isinstance(p, (str, int)) and str(p).strip().strip("/"))
-        roots.append(Root(key, label, Path(path), _parse_local(item.get("local"), i), mode, kind, ignore))
+        roots.append(Root(key, label, Path(path), _parse_local(item.get("local"), i), mode, kind, ignore,
+                          item.get("allow_mount_writes") is True))
     return roots
 
 

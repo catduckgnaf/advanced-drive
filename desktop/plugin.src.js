@@ -1679,7 +1679,8 @@ function LocationManager({ ctx, onChange }) {
     const item = typeof original === 'string' ? { path: original } : (original || {})
     const local = item.local
     const mapped = typeof local === 'string' ? local : typeof local?.[OS] === 'string' ? local[OS] : local?.[OS]?.[''] || ''
-    setEditor({ index, label: item.label || '', path: item.path || '', type: item.type || 'files', mode: index == null ? 'read' : modeOf(index), localPath: mapped, localChanged: false })
+    setEditor({ index, label: item.label || '', path: item.path || '', type: item.type || 'files', mode: index == null ? 'read' : modeOf(index),
+      allowMountWrites: item.allow_mount_writes === true, localPath: mapped, localChanged: false })
   }
   const update = (name, value) => setEditor(e => ({ ...e, [name]: value }))
   const save = async ev => {
@@ -1688,10 +1689,13 @@ function LocationManager({ ctx, onChange }) {
     const original = editor.index == null ? null : roots[editor.index]
     const retyped = (original?.type || 'files') !== editor.type
     const switched = !original || retyped || modeOf(editor.index) !== editor.mode
-    if (editor.mode === 'write' && (switched || original?.path !== editor.path) && !confirmWrite()) return
+    if (editor.mode === 'write' && (switched || original?.path !== editor.path ||
+      (editor.allowMountWrites && !original?.allow_mount_writes)) && !confirmWrite()) return
     const changes = { label: editor.label, path: editor.path, type: editor.type }
     // A drive that follows the default access keeps following it unless its switch was moved.
     if (switched || original?.mode) changes.mode = editor.mode
+    if (editor.type === 'hermes-config' || editor.type === 'hermes-soul') changes.allow_mount_writes = false
+    else if (editor.allowMountWrites || original?.allow_mount_writes) changes.allow_mount_writes = editor.allowMountWrites === true
     if (editor.localChanged || (!original && editor.localPath)) changes.localPath = editor.localPath
     const item = editLocation(original, changes, OS)
     setBusy(true); setError('')
@@ -1733,6 +1737,10 @@ function LocationManager({ ctx, onChange }) {
       jsxs('label', { children: ['Type', jsx('select', { value: editor.type, onChange: e => update('type', e.target.value), children:
         (editor.type === 'hermes-soul' ? ['files', 'vault', 'hermes-config', 'hermes-soul'] : ['files', 'vault', 'hermes-config']).map(type => jsx('option', { value: type, children: type }, type)) })] }),
       jsxs('label', { children: [jsx('input', { type: 'checkbox', checked: editor.mode === 'write', disabled: editor.type === 'hermes-soul', onChange: e => update('mode', e.target.checked ? 'write' : 'read') }), ' Read/write'] }),
+      editor.type !== 'hermes-config' && editor.type !== 'hermes-soul' && jsxs('div', { children: [
+        jsxs('label', { children: [jsx('input', { type: 'checkbox', checked: editor.allowMountWrites, onChange: e => update('allowMountWrites', e.target.checked) }), ' Allow writes inside mounted filesystems'] }),
+        jsx('p', { children: 'Lets this drive write inside folders where another filesystem is mounted. The mounted folder itself cannot be renamed, moved, or deleted. Deletes stay in trash on that filesystem.' })
+      ] }),
       field('localPath', 'Path on this computer (optional)'),
       jsx(Button, { type: 'submit', size: 'sm', disabled: busy, children: 'Save location' }),
       jsx(Button, { type: 'button', size: 'sm', disabled: busy, onClick: () => setEditor(null), children: 'Cancel' })

@@ -37,6 +37,22 @@ function nodes(tree) {
 }
 function button(tree, label) { return nodes(tree).find(n => n.type === 'button' && n.props.children === label) }
 
+test('Manage locations exposes mounted filesystem writes with an explanation and persists the choice', async () => {
+  const app = await mount(true)
+  const tree = app.render()
+  button(tree, 'Edit').props.onClick()
+  const editor = app.render()
+  const label = nodes(editor).find(node => node.type === 'label' && node.props.children?.[1] === ' Allow writes inside mounted filesystems')
+  assert.ok(label)
+  const toggle = label.props.children[0]
+  assert.match(JSON.stringify(editor), /Deletes stay in trash on that filesystem/)
+  toggle.props.onChange({ target: { checked: true } })
+  const form = nodes(app.render()).find(node => node.type === 'form')
+  await form.props.onSubmit({ preventDefault() {} })
+  const saved = app.calls.find(call => call.path === '/settings' && call.init?.method === 'POST')
+  assert.equal(saved.init.body.settings.roots[0].allow_mount_writes, true)
+})
+
 test('suggestions are only added on click, read-only and with optimistic roots', async () => {
   const app = await mount()
   assert.equal(app.calls.filter(c => c.init?.method === 'POST').length, 0)

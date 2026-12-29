@@ -52,6 +52,40 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _lock = threading.RLock()
 
 
+def _mount_id(fd: int) -> int:
+    """Linux mount identity for an open descriptor, including same-device bind mounts."""
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii", errors="replace") as info:
+            for line in info:
+                if line.startswith("mnt_id:"):
+                    value = line.partition(":")[2].strip()
+                    if value.isdecimal():
+                        return int(value)
+    except OSError:
+        return None
+    return None
+
+
+def _mount_points(root: Root) -> dict[int, list[str]]:
+    """Mount IDs below the configured drive, as relative paths. Read from the kernel table, not by statting mounts."""
+    points = {}
+    base = Path(os.path.realpath(root.path))
+    try:
+        with open(core.MOUNTINFO, encoding="utf-8", errors="surrogateescape") as fh:
+            for line in fh:
+                fields = line.split()
+                if len(fields) < 6 or not fields[0].isdecimal():
+                    continue
+                raw = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+                path = Path(raw)
+                if path == base or base in path.parents:
+                    rel = path.relative_to(base).parts
+                    points[int(fields[0])] = list(rel)
+    except OSError:
+        return {}
+    return points
+
+
 class Conflict(DriveError):
     """The file changed since the editor opened it. Nothing was written; ``diff`` shows what is on disk now
     against the text that was going to be saved."""
@@ -104,6 +138,8 @@ class Folder:
         self.real_root = Path(os.path.realpath(root.path))
         self.parts = list(parts)
         self.fd = -1
+        self.mount_id = -1
+        self.mount_root_parts = []
         try:
             if root.kind == "hermes-soul":
                 if not CAN_WRITE:
@@ -126,7 +162,11 @@ class Folder:
             raise DriveError(503, "the drive's folder is not reachable")
         try:
             self.dev = os.fstat(fd).st_dev
-            for name in self.parts:
+            self.mount_id = _mount_id(fd)
+            if root.allow_mount_writes and self.mount_id is None:
+                raise DriveError(501, "mounted-folder writes need Linux mount identity support")
+            current_mount = self.mount_id
+            for depth, name in enumerate(self.parts):
                 try:
                     nxt = os.open(name, _DIR | _NOFOLLOW, dir_fd=fd)
                 except FileNotFoundError:
@@ -138,10 +178,18 @@ class Folder:
                     if exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", -1)):
                         raise DriveError(400, "a folder on that path is a link or not a folder; links are not written through")
                     raise
+                next_id = _mount_id(nxt)
+                next_dev = os.fstat(nxt).st_dev
+                if (next_dev != self.dev or next_id != self.mount_id) and not root.allow_mount_writes:
+                    os.close(nxt)
+                    raise DriveError(400, "another filesystem is mounted on that path; enable mounted-folder writes for this drive")
+                if next_id != current_mount:
+                    self.mount_root_parts = self.parts[:depth + 1]
+                    current_mount = next_id
+                self.dev = next_dev
                 os.close(fd)
                 fd = nxt
-                if os.fstat(fd).st_dev != self.dev:
-                    raise DriveError(400, "another filesystem is mounted on that path; the drive does not write into it")
+            self.mount_id = current_mount
             self.fd = fd
         except BaseException:
             os.close(fd)
@@ -190,28 +238,32 @@ def folder_refusal(root: Root, rel: Any = "") -> Optional[str]:
     return "the gateway user cannot write to this folder"
 
 
-def trash_refusal(root: Root) -> Optional[str]:
-    """Why Delete would be refused, or ``None``: the trash sits in the drive's top folder, which may not take
-    writes even where a folder inside it does."""
+def trash_refusal(root: Root, rel: Any = "") -> Optional[str]:
+    """Why Delete would be refused in folder ``rel``; trash stays on that folder's filesystem."""
     try:
-        with Folder(root, []) as top:
-            st = top.lstat(core.TRASH)
-            if st is not None and (not _is_dir(st) or st.st_dev != top.dev):
-                return "the drive's trash folder is a link or on another filesystem"
-            if os.access("." if st is None else core.TRASH, os.W_OK | os.X_OK, dir_fd=top.fd):
-                return None
+        with Folder(root, _parts(rel, allow_root=True)) as folder:
+            with Folder(root, folder.mount_root_parts) as trash_root:
+                st = trash_root.lstat(core.TRASH)
+                if st is not None:
+                    if not _is_dir(st):
+                        return "that filesystem's trash folder is a link or not a folder"
+                    with Folder(root, folder.mount_root_parts + [core.TRASH]) as existing:
+                        if existing.mount_id != trash_root.mount_id:
+                            return "that filesystem's trash folder is on another mount"
+                if os.access(".", os.W_OK | os.X_OK, dir_fd=trash_root.fd):
+                    return None
     except DriveError as exc:
         return exc.message
     except OSError:
         pass
-    return "the gateway user cannot write to this drive's trash folder"
+    return "the gateway user cannot write to this filesystem's trash folder"
 
 
 def write_access(root: Root, rel: Any) -> dict:
     """What a listing tells the page about writes in the folder it shows."""
     reason = folder_refusal(root, rel)
     return {"writable": reason is None, "readonly_reason": reason,
-            "trash_reason": trash_refusal(root) if reason is None else None}
+            "trash_reason": trash_refusal(root, rel) if reason is None else None}
 
 
 def _fsync_dir(fd: int) -> None:
@@ -298,8 +350,18 @@ def _existing(folder: Folder, name: str) -> os.stat_result:
     st = folder.lstat(name)
     if st is None:
         raise DriveError(404, "not found")
-    if _is_dir(st) and st.st_dev != folder.dev:
-        raise DriveError(400, "that folder is another filesystem's mount point; the drive does not change it")
+    if _is_dir(st):
+        try:
+            fd = os.open(name, _DIR | _NOFOLLOW, dir_fd=folder.fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise DriveError(400, "links are not changed")
+            raise
+        try:
+            if _mount_id(fd) != folder.mount_id or st.st_dev != folder.dev:
+                raise DriveError(400, "that folder is a mounted filesystem root and cannot be changed")
+        finally:
+            os.close(fd)
     return st
 
 
@@ -576,6 +638,8 @@ def move(key: str, rel: Any, to: Any) -> dict:
         raise DriveError(400, "a folder cannot go inside itself")
     with Folder(root, src_parts[:-1]) as src, Folder(root, dst_parts[:-1]) as dst:
         st = _existing(src, src_parts[-1])
+        if src.mount_id != dst.mount_id:
+            raise DriveError(400, "moving between filesystems is not supported; copy the item, then move it to trash")
         _place(src, src_parts[-1], dst, dst_parts[-1], _is_dir(st))
     return {"ok": True, "path": "/".join(dst_parts)}
 
@@ -666,24 +730,49 @@ def upload(key: str, folder_rel: Any, name: Any, content_b64: Any) -> dict:
 
 # --------------------------------------------------------------------------- trash
 
-def _trash(root: Root) -> Folder:
-    folder = Folder(root, [])
+def _trash(root: Root, mount_parts: list[str] | None = None, create: bool = True) -> Folder:
+    """Open this filesystem's trash, rooted at the drive or at the mount containing the item."""
+    mount_parts = mount_parts or []
+    folder = Folder(root, mount_parts)
     try:
-        try:
-            os.mkdir(core.TRASH, 0o700, dir_fd=folder.fd)
-        except FileExistsError:
-            pass
+        if create:
+            try:
+                os.mkdir(core.TRASH, 0o700, dir_fd=folder.fd)
+            except FileExistsError:
+                pass
         fd = os.open(core.TRASH, _DIR | _NOFOLLOW, dir_fd=folder.fd)
     except OSError:
         folder.__exit__()
-        raise DriveError(500, "the drive's trash folder could not be opened")
-    if os.fstat(fd).st_dev != folder.dev:
+        raise DriveError(403, "the item's filesystem trash folder is not writable")
+    if os.fstat(fd).st_dev != folder.dev or _mount_id(fd) != folder.mount_id:
         os.close(fd)
         folder.__exit__()
-        raise DriveError(400, "the trash folder is on another filesystem")
+        raise DriveError(400, "the item's filesystem trash folder is on another mount")
     os.close(folder.fd)
-    folder.fd, folder.parts = fd, [core.TRASH]
+    folder.fd, folder.parts = fd, mount_parts + [core.TRASH]
     return folder
+
+
+def _trash_roots(root: Root) -> list[list[str]]:
+    if not root.allow_mount_writes:
+        return [[]]
+    points = _mount_points(root)
+    return [[], *[parts for parts in points.values() if parts]]
+
+
+def _find_trash(root: Root, entry_id: Any) -> Folder:
+    if not isinstance(entry_id, str) or not TRASH_ID.fullmatch(entry_id):
+        raise DriveError(400, "not a trash entry")
+    for mount_parts in _trash_roots(root):
+        try:
+            trash = _trash(root, mount_parts, create=False)
+            st = trash.lstat(entry_id)
+        except DriveError:
+            continue
+        if st is not None:
+            return trash
+        trash.__exit__()
+    raise DriveError(404, "that entry is no longer in the trash")
 
 
 def _entry(trash: Folder, entry_id: Any) -> tuple[Folder, dict]:
@@ -733,29 +822,30 @@ def delete(key: str, rel: Any) -> dict:
     _config_drive_refuses(root, "delete files")
     parts = _parts(rel)
     now = time.time()
-    with Folder(root, parts[:-1]) as parent, _trash(root) as trash:
+    with Folder(root, parts[:-1]) as parent:
         st = _existing(parent, parts[-1])
-        entry_id = f"{int(now):010d}-{secrets.token_hex(6)}"
-        os.mkdir(entry_id, 0o700, dir_fd=trash.fd)
-        efd = os.open(entry_id, _DIR | _NOFOLLOW, dir_fd=trash.fd)
-        try:
-            meta = {"path": "/".join(parts), "deleted": now, "dir": _is_dir(st),
-                    "size": None if _is_dir(st) else st.st_size}
-            mfd = os.open("meta.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=efd)
-            with os.fdopen(mfd, "w", encoding="utf-8") as fh:
-                json.dump(meta, fh)
-                fh.flush()
-                os.fsync(fh.fileno())
+        with _trash(root, parent.mount_root_parts) as trash:
+            entry_id = f"{int(now):010d}-{secrets.token_hex(6)}"
+            os.mkdir(entry_id, 0o700, dir_fd=trash.fd)
+            efd = os.open(entry_id, _DIR | _NOFOLLOW, dir_fd=trash.fd)
             try:
-                os.rename(parts[-1], "item", src_dir_fd=parent.fd, dst_dir_fd=efd)
-            except OSError:
-                shutil.rmtree(entry_id, dir_fd=trash.fd, ignore_errors=True)
-                raise
-            _fsync_dir(efd)
-            _fsync_dir(parent.fd)
-        finally:
-            os.close(efd)
-        _purge_expired(trash, core.trash_days(), now)
+                meta = {"path": "/".join(parts), "trash_root": "/".join(parent.mount_root_parts),
+                        "deleted": now, "dir": _is_dir(st), "size": None if _is_dir(st) else st.st_size}
+                mfd = os.open("meta.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=efd)
+                with os.fdopen(mfd, "w", encoding="utf-8") as fh:
+                    json.dump(meta, fh)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                try:
+                    os.rename(parts[-1], "item", src_dir_fd=parent.fd, dst_dir_fd=efd)
+                except OSError:
+                    shutil.rmtree(entry_id, dir_fd=trash.fd, ignore_errors=True)
+                    raise
+                _fsync_dir(efd)
+                _fsync_dir(parent.fd)
+            finally:
+                os.close(efd)
+            _purge_expired(trash, core.trash_days(), now)
     return {"ok": True, "id": entry_id, "path": "/".join(parts)}
 
 
@@ -765,29 +855,27 @@ def trash_list(key: str) -> dict:
     roots, _cap = core.config()
     root = core.find_root(roots, key)
     days = core.trash_days()
-    if root.kind == "hermes-soul":
-        return {"ok": True, "entries": [], "days": days}
     out: list[dict] = []
-    real = Path(os.path.realpath(root.path)) / core.TRASH
-    if not real.is_dir() or real.is_symlink():
-        return {"ok": True, "entries": [], "days": days}
-    if root.writable and CAN_WRITE:
-        with _trash(root) as trash:
-            _purge_expired(trash, days, time.time())
-    for entry_id in sorted(os.listdir(real), reverse=True):
-        if not TRASH_ID.match(entry_id):
-            continue
+    writable = False
+    for mount_parts in _trash_roots(root):
         try:
-            meta = json.loads((real / entry_id / "meta.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            with Folder(root, mount_parts) as mount:
+                writable = writable or (root.writable and CAN_WRITE and os.access(".", os.W_OK | os.X_OK, dir_fd=mount.fd))
+            with _trash(root, mount_parts, create=False) as trash:
+                if root.writable and CAN_WRITE:
+                    _purge_expired(trash, days, time.time())
+                for entry_id in sorted(os.listdir(trash.fd), reverse=True):
+                    if not TRASH_ID.match(entry_id):
+                        continue
+                    entry, meta = _entry(trash, entry_id)
+                    entry.__exit__()
+                    deleted = float(meta.get("deleted") or int(entry_id[:10]))
+                    out.append({"id": entry_id, "path": meta["path"], "name": meta["path"].rsplit("/", 1)[-1],
+                                "dir": bool(meta.get("dir")), "size": meta.get("size"), "deleted": deleted,
+                                "expires": int(entry_id[:10]) + days * 86400})
+        except DriveError:
             continue
-        if not isinstance(meta, dict) or not isinstance(meta.get("path"), str):
-            continue
-        deleted = float(meta.get("deleted") or int(entry_id[:10]))
-        out.append({"id": entry_id, "path": meta["path"], "name": meta["path"].rsplit("/", 1)[-1],
-                    "dir": bool(meta.get("dir")), "size": meta.get("size"), "deleted": deleted,
-                    "expires": int(entry_id[:10]) + days * 86400})
-    writable = root.writable and CAN_WRITE and trash_refusal(root) is None
+    out.sort(key=lambda entry: entry["id"], reverse=True)
     return {"ok": True, "entries": out, "days": days, "writable": writable}
 
 
@@ -796,7 +884,8 @@ def restore(key: str, entry_id: Any, to: Any = None) -> dict:
     """Put a trash entry back where it was (or at ``to``), making missing folders on the way. Refuses when
     something already has that name, so nothing is overwritten."""
     root = _writable(key)
-    with _trash(root) as trash:
+    trash = _find_trash(root, entry_id)
+    with trash:
         entry, meta = _entry(trash, entry_id)
         with entry:
             st = entry.lstat("item")
@@ -818,7 +907,8 @@ def restore(key: str, entry_id: Any, to: Any = None) -> dict:
 def purge(key: str, entry_id: Any) -> dict:
     """Delete one trash entry for good."""
     root = _writable(key)
-    with _trash(root) as trash:
+    trash = _find_trash(root, entry_id)
+    with trash:
         entry, _meta = _entry(trash, entry_id)
         entry.__exit__()
         shutil.rmtree(entry_id, dir_fd=trash.fd)
