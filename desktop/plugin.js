@@ -100677,7 +100677,12 @@ function fileOps(ctx, drive, { onPreview, path, setSel }) {
       title: `Move ${leafOf(it3.rel)} to the trash?`,
       message: `It goes to ${drive.label}'s trash, where it can be restored for ${drive.trash_days || 30} days.`,
       buttons: [CANCEL, { label: "Move to trash", danger: true, run: async () => {
-        await post(ctx, "/delete", { root, path: it3.rel });
+        try {
+          await post(ctx, "/delete", { root, path: it3.rel });
+        } catch (e3) {
+          changed();
+          throw e3;
+        }
         setSel(null);
         changed();
       } }]

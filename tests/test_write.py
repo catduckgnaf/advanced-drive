@@ -123,13 +123,13 @@ def test_folder_the_gateway_user_cannot_write_is_reported(drives):
             assert "cannot write to this folder" in answer["readonly_reason"]
         note = fsops.read_text("rw", "notes.md")
         assert note["editable"] is False and "cannot write" in note["readonly_reason"]
-        # A folder inside it still takes writes, but nothing can go to the trash in the top folder.
+        # A folder inside it still takes writes; its deletes go to a trash in that folder.
         inner = core.list_dir("rw", "Docs")
-        assert inner["writable"] is True and "trash" in inner["trash_reason"]
+        assert inner["writable"] is True and inner["trash_reason"] is None
         assert fsops.read_text("rw", "Docs/a.txt")["editable"] is True
-        with pytest.raises(core.DriveError):
-            fsops.delete("rw", "Docs/a.txt")
-        assert (drives["rw"] / "Docs" / "a.txt").exists()
+        gone = fsops.delete("rw", "Docs/a.txt")
+        assert (drives["rw"] / "Docs" / core.TRASH / gone["id"] / "item").read_text() == "hello\n"
+        fsops.restore("rw", gone["id"])
     finally:
         os.chmod(drives["rw"], 0o755)
     top = core.list_dir("rw")

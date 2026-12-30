@@ -532,9 +532,9 @@ def _inside(real_root: Path, target: Path) -> bool:
 
 
 def in_trash(root: Root, parts) -> bool:
-    """Whether a path (as segments from the drive's top) is a trash folder or inside one. A drive that writes
-    inside mounts also has a trash at the top of each."""
-    return bool(parts) and (parts[0] == TRASH or (root.allow_mount_writes and TRASH in parts))
+    """Whether a path (as segments from the drive's top) is a trash folder or inside one. Besides the drive's top,
+    a trash can sit in a first-level folder and in a filesystem mounted inside the drive."""
+    return TRASH in parts
 
 
 def resolve(root: Root, rel: str) -> tuple[Path, str]:

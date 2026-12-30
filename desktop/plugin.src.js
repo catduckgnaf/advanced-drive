@@ -1196,7 +1196,12 @@ function fileOps(ctx, drive, { onPreview, path, setSel }) {
     remove: it => openDialog({ title: `Move ${leafOf(it.rel)} to the trash?`,
       message: `It goes to ${drive.label}'s trash, where it can be restored for ${drive.trash_days || 30} days.`,
       buttons: [CANCEL, { label: 'Move to trash', danger: true, run: async () => {
-        await post(ctx, '/delete', { root, path: it.rel })
+        try {
+          await post(ctx, '/delete', { root, path: it.rel })
+        } catch (e) {
+          changed()   // the listing may now know why Delete is not possible here
+          throw e
+        }
         setSel(null)
         changed()
       } }] }),

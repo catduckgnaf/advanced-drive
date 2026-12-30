@@ -176,3 +176,14 @@ test('the chosen name replaces the sidebar row and page title in place, as plain
   assert.equal(registry.get('nav:nav').data.label, 'Advanced Drive')
   assert.equal(removed, 0, 'the open route is never removed')
 })
+
+test('a refused delete reloads the listing, so the page can say why before the next click', async () => {
+  let dialog, reloads = 0
+  const make = new Function('openDialog', 'CANCEL', 'post', 'changed', 'leafOf',
+    `${between('function fileOps(', '/** One drive')}\nreturn fileOps`)
+  const fileOps = make(d => { dialog = d }, {}, async () => { throw new Error('no trash here') }, () => { reloads++ }, r => r)
+  fileOps({}, { key: 'docs', root: '/srv/docs', label: 'Docs' }, { path: '', setSel: () => assert.fail('nothing was deleted') })
+    .remove({ rel: 'a.txt' })
+  await assert.rejects(dialog.buttons[1].run(), /no trash here/)
+  assert.equal(reloads, 1)
+})
