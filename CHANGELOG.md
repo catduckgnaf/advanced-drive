@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.4
+
+- **Trash fallback** ([#27](https://github.com/catduckgnaf/advanced-drive/issues/27), [#28](https://github.com/catduckgnaf/advanced-drive/pull/28)): when a drive's top cannot hold a usable trash folder, deleted items use a marked trash folder in their first-level folder on the same filesystem. Trash listing, restore, purge and expiry find these entries, and listings hide the trash folders.
+- Items directly in an unusable drive top are refused with a clear reason. A newly created but unusable top-level trash folder is removed.
+
 ## 0.3.3
 
 - **Read/write switch:** the badge on each drive, in the list and in its header, now switches that drive. Turning write on asks first; going back to read-only does not.
