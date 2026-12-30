@@ -55,7 +55,9 @@ _lock = threading.RLock()
 # Empty files in a trash that sits in a first-level folder: the first tells it from the trash of another drive that
 # starts at that folder, the second records that the top was tried and cannot hold one, so it is not tried again.
 FIRST_LEVEL, NO_TOP = "first-level", "no-top"
-_misplaced: set[tuple[str, int]] = set()             # folders where a new trash turned out not to be a real folder
+# Folders where a trash could not be made: True when it turned out not to be a real folder, which is recorded on
+# disk, False when the server refused it, which is only remembered until the gateway restarts.
+_misplaced: dict[tuple[str, int], bool] = {}
 _scanned: dict[tuple[str, int], set[str]] = {}       # top folder -> its first-level folders that hold a trash
 
 
@@ -262,8 +264,10 @@ def _holder_refusal(folder: Folder) -> Optional[str]:
     """Why ``folder`` cannot hold a trash, as far as can be told without creating one, or ``None``."""
     st = folder.lstat(core.TRASH)
     if st is None:
-        if _key(folder) in _misplaced:
-            return "the server does not keep a real trash folder there"
+        lasting = _misplaced.get(_key(folder))
+        if lasting is not None:
+            return ("the server does not keep a real trash folder there" if lasting else
+                    "the server refused to make a trash folder there")
     elif not _is_dir(st) or st.st_dev != folder.dev or _is_mount(folder, core.TRASH):
         return "the trash folder is a link or on another filesystem"
     if (os.access(".", os.W_OK | os.X_OK, dir_fd=folder.fd) if st is None else
@@ -317,8 +321,9 @@ def _first_level(top: Folder, fresh: bool = False) -> set[str]:
     if top.root.kind == "hermes-config":
         return set()   # nothing is deleted there
     key = _key(top)
-    if not fresh and key in _scanned:
-        return _scanned[key]
+    known = None if fresh else _scanned.get(key)   # one read: a rename may clear the cache meanwhile
+    if known is not None:
+        return known
     names = set()
     try:
         mounts = core._mounts_in(top.path)
@@ -329,7 +334,7 @@ def _first_level(top: Folder, fresh: bool = False) -> set[str]:
                 if _marked(top, e.name, FIRST_LEVEL):
                     names.add(e.name)
                     if _marked(top, e.name, NO_TOP):
-                        _misplaced.add(key)
+                        _misplaced[key] = True
     except OSError:
         return _scanned.get(key, set())
     _scanned[key] = names
@@ -838,7 +843,10 @@ def upload(key: str, folder_rel: Any, name: Any, content_b64: Any) -> dict:
 # --------------------------------------------------------------------------- trash
 
 class _Unusable(DriveError):
-    """A folder that cannot hold a real trash folder, as opposed to an error that may pass."""
+    """A folder that cannot hold a trash, as opposed to an error that may pass. ``lasting`` is False when the
+    server refused it, which a change of permissions can fix."""
+
+    lasting = True
 
 
 def _make_trash(folder: Folder) -> bool:
@@ -861,9 +869,12 @@ def _unmake_trash(folder: Folder) -> None:
     try:
         st = folder.lstat(core.TRASH)
         if st is not None and stat_mod.S_ISLNK(st.st_mode):
-            os.unlink(core.TRASH, dir_fd=folder.fd)
-        elif st is not None:
-            os.rmdir(core.TRASH, dir_fd=folder.fd)
+            try:
+                os.unlink(core.TRASH, dir_fd=folder.fd)
+                return
+            except OSError:
+                pass   # the server may only take it away as the folder it was made as
+        os.rmdir(core.TRASH, dir_fd=folder.fd)   # never follows a link, and only an empty folder goes
     except OSError:
         pass   # what stays is seen by the next delete, which does not try again
 
@@ -881,8 +892,11 @@ def _trash(root: Root, parts: list[str], create: bool = True) -> Folder:
             wrong = exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", -1))
             if not create and (wrong or exc.errno == errno.ENOENT):
                 raise DriveError(404, "that entry is no longer in the trash")
-            if create and (wrong or made or exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)):
-                raise _Unusable(500, "the trash folder could not be opened")
+            denied = exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+            if create and (wrong or denied or (made and exc.errno == errno.ENOENT)):
+                unusable = _Unusable(500, "the trash folder could not be opened")
+                unusable.lasting = not denied
+                raise unusable
             raise DriveError(500, "the trash folder could not be opened")
         if os.fstat(fd).st_dev != folder.dev or (folder.mount_id is not None and _mount_id(fd) != folder.mount_id):
             raise _Unusable(400, "the trash folder is on another filesystem")
@@ -892,7 +906,7 @@ def _trash(root: Root, parts: list[str], create: bool = True) -> Folder:
         if made:
             _unmake_trash(folder)
         if create and isinstance(exc, _Unusable):
-            _misplaced.add(_key(folder))
+            _misplaced[_key(folder)] = exc.lasting
         folder.__exit__()
         raise
     os.close(folder.fd)
@@ -923,7 +937,7 @@ def _trash_for(root: Root, mount_parts: list[str], inside: list[str]) -> Folder:
 def _mark(root: Root, mount_parts: list[str], trash: Folder) -> None:
     """Record in a first-level folder's trash what it is, before anything goes into it."""
     with Folder(root, mount_parts) as top:
-        marks = [FIRST_LEVEL] + ([NO_TOP] if _key(top) in _misplaced else [])
+        marks = [FIRST_LEVEL] + ([NO_TOP] if _misplaced.get(_key(top)) else [])
         for name in marks:
             try:
                 os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=trash.fd))
