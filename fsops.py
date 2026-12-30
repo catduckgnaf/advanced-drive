@@ -14,7 +14,9 @@ No operation leaves a half-done state:
 - A new name is claimed first (an empty file or folder made with ``O_EXCL`` / ``mkdir``, which fails if the name
   exists) and the item is then renamed over that claim, so nothing is ever overwritten.
 - Delete is one rename into ``.advanced-drive-trash/<id>/`` at the top of the drive, or of the mounted filesystem
-  that holds the item; restore is one rename back. Entries older than ``trash_days`` are purged.
+  that holds the item. Where that top cannot hold a real folder (some servers show a new one as a link to another
+  location), the trash sits in the item's first-level folder. Restore is one rename back. Entries older than
+  ``trash_days`` are purged.
 
 Writes need a POSIX gateway (``O_NOFOLLOW`` and ``dir_fd`` support). Without it every write is refused.
 """
@@ -50,6 +52,11 @@ TRASH_ID = re.compile(r"^\d{10}-[0-9a-f]{12}$")
 _DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _lock = threading.RLock()
+# Empty files in a trash that sits in a first-level folder: the first tells it from the trash of another drive that
+# starts at that folder, the second records that the top was tried and cannot hold one, so it is not tried again.
+FIRST_LEVEL, NO_TOP = "first-level", "no-top"
+_misplaced: set[tuple[str, int]] = set()             # folders where a new trash turned out not to be a real folder
+_scanned: dict[tuple[str, int], set[str]] = {}       # top folder -> its first-level folders that hold a trash
 
 
 def _mount_id(fd: int) -> Optional[int]:
@@ -235,27 +242,98 @@ def folder_refusal(root: Root, rel: Any = "") -> Optional[str]:
 
 
 def trash_refusal(root: Root, rel: Any = "") -> Optional[str]:
-    """Why Delete would be refused in folder ``rel``, or ``None``. The trash sits at the top of the filesystem that
-    holds the folder, which may not take writes even where a folder inside it does."""
+    """Why Delete would be refused in folder ``rel``, or ``None``. Creates nothing."""
     try:
         with Folder(root, _parts(root, rel, allow_root=True)) as folder:
             mount_parts = folder.mount_root_parts
-        return _trash_refusal_at(root, mount_parts)
+        _trash_place(root, mount_parts, folder.parts[len(mount_parts):])
+        return None
     except DriveError as exc:
         return exc.message
     except OSError:
         return "the gateway user cannot write to this drive's trash folder"
 
 
-def _trash_refusal_at(root: Root, mount_parts: list[str]) -> Optional[str]:
-    with Folder(root, mount_parts) as top:
-        st = top.lstat(core.TRASH)
-        if st is not None:
-            if not _is_dir(st) or st.st_dev != top.dev or _is_mount(top, core.TRASH):
-                return "the trash folder is a link or on another filesystem"
-        if os.access("." if st is None else core.TRASH, os.W_OK | os.X_OK, dir_fd=top.fd):
-            return None
+def _key(folder: Folder) -> tuple[str, int]:
+    return str(folder.path), folder.dev
+
+
+def _holder_refusal(folder: Folder) -> Optional[str]:
+    """Why ``folder`` cannot hold a trash, as far as can be told without creating one, or ``None``."""
+    st = folder.lstat(core.TRASH)
+    if st is None:
+        if _key(folder) in _misplaced:
+            return "the server does not keep a real trash folder there"
+    elif not _is_dir(st) or st.st_dev != folder.dev or _is_mount(folder, core.TRASH):
+        return "the trash folder is a link or on another filesystem"
+    if (os.access(".", os.W_OK | os.X_OK, dir_fd=folder.fd) if st is None else
+            os.access(core.TRASH, os.R_OK | os.W_OK | os.X_OK, dir_fd=folder.fd)):
+        return None
     return "the gateway user cannot write to this drive's trash folder"
+
+
+def _trash_place(root: Root, mount_parts: list[str], inside: list[str]) -> list[str]:
+    """The folder whose trash takes an item from folder ``inside`` (relative to the top of its filesystem): that top
+    or, where it cannot hold a trash, the first-level folder. Raises when neither can."""
+    with Folder(root, mount_parts) as top:
+        if top.lstat(core.TRASH) is None:
+            _first_level(top)   # may know from an earlier run that the top was tried
+        why = _holder_refusal(top)
+        if why is None:
+            return mount_parts
+        if not inside:
+            raise DriveError(400, f"items directly in this folder cannot be moved to the trash: {why}")
+        if inside[0] in core._mounts_in(top.path):
+            raise DriveError(400, "the trash cannot be used: another filesystem is mounted on that path")
+        if not os.access(".", os.R_OK, dir_fd=top.fd):
+            raise DriveError(403, "the trash cannot be used: the gateway user cannot list the drive's top folder")
+    with Folder(root, mount_parts + inside[:1]) as first:
+        why = _holder_refusal(first)
+    if why is not None:
+        raise DriveError(400, f"the trash in {inside[0]} cannot be used: {why}")
+    return mount_parts + inside[:1]
+
+
+def _has(folder: Folder, path: str) -> bool:
+    try:
+        os.stat(path, dir_fd=folder.fd, follow_symlinks=False)
+        return True
+    except OSError:
+        return False
+
+
+def _marked(folder: Folder, name: str, mark: str) -> bool:
+    """Whether folder ``name`` in ``folder`` holds a real trash folder with the file ``mark`` in it."""
+    try:
+        st = os.stat(f"{name}/{core.TRASH}", dir_fd=folder.fd, follow_symlinks=False)
+    except OSError:
+        return False
+    return _is_dir(st) and _has(folder, f"{name}/{core.TRASH}/{mark}")
+
+
+def _first_level(top: Folder, fresh: bool = False) -> set[str]:
+    """Names of the folders directly in ``top`` that hold a trash for it. Read once per process unless ``fresh``.
+    Mounted folders are skipped: they have their own top, and a dead one could hang."""
+    if top.root.kind == "hermes-config":
+        return set()   # nothing is deleted there
+    key = _key(top)
+    if not fresh and key in _scanned:
+        return _scanned[key]
+    names = set()
+    try:
+        mounts = core._mounts_in(top.path)
+        with os.scandir(top.fd) as entries:
+            for e in entries:
+                if e.name == core.TRASH or e.name in mounts or not e.is_dir(follow_symlinks=False):
+                    continue
+                if _marked(top, e.name, FIRST_LEVEL):
+                    names.add(e.name)
+                    if _marked(top, e.name, NO_TOP):
+                        _misplaced.add(key)
+    except OSError:
+        return _scanned.get(key, set())
+    _scanned[key] = names
+    return names
 
 
 def write_access(root: Root, rel: Any) -> dict:
@@ -378,6 +456,15 @@ def _refuse_holding_mount(folder: Folder, name: str) -> None:
     parts = folder.parts + [name]
     if any(point[:len(parts)] == parts for point in points):
         raise DriveError(400, "another filesystem is mounted inside that folder; the drive does not move or delete it")
+
+
+def _refuse_holding_trash(folder: Folder, name: str, st: os.stat_result) -> None:
+    """Refuse to take a first-level folder away with deleted items in its trash: they could not be found again."""
+    if folder.parts != folder.mount_root_parts or not _is_dir(st) or not _marked(folder, name, FIRST_LEVEL):
+        return
+    with _trash(folder.root, folder.parts + [name], create=False) as trash:
+        if any(TRASH_ID.match(n) for n in os.listdir(trash.fd)):
+            raise DriveError(400, "that folder's trash still holds deleted items; restore or remove them first")
 
 
 def _guard(fn):
@@ -657,7 +744,10 @@ def move(key: str, rel: Any, to: Any) -> dict:
         with Folder(root, dst_parts[:-1]) as dst:
             if src.mount_id != dst.mount_id:
                 raise DriveError(400, "moving between filesystems is not supported; copy the item, then move it to trash")
+            if dst.parts != dst.mount_root_parts:
+                _refuse_holding_trash(src, src_parts[-1], st)
             _place(src, src_parts[-1], dst, dst_parts[-1], _is_dir(st))
+            _scanned.clear()   # a first-level folder may have a new name
     return {"ok": True, "path": "/".join(dst_parts)}
 
 
@@ -747,33 +837,103 @@ def upload(key: str, folder_rel: Any, name: Any, content_b64: Any) -> dict:
 
 # --------------------------------------------------------------------------- trash
 
-def _trash(root: Root, mount_parts: list[str], create: bool = True) -> Folder:
-    """The trash at the top of the drive (``[]``) or of a filesystem mounted inside it. Without ``create`` a
-    missing one is a 404."""
-    folder = Folder(root, mount_parts)
+class _Unusable(DriveError):
+    """A folder that cannot hold a real trash folder, as opposed to an error that may pass."""
+
+
+def _make_trash(folder: Folder) -> bool:
+    """Make the trash folder in ``folder`` if nothing has that name; whether this call made it."""
+    if folder.lstat(core.TRASH) is not None:
+        return False
     try:
-        if create:
-            try:
-                os.mkdir(core.TRASH, 0o700, dir_fd=folder.fd)
-            except FileExistsError:
-                pass
-        fd = os.open(core.TRASH, _DIR | _NOFOLLOW, dir_fd=folder.fd)
-    except OSError as exc:
+        os.mkdir(core.TRASH, 0o700, dir_fd=folder.fd)
+    except FileExistsError:
+        return False
+    except OSError:
+        # FUSE reports an error for a folder that was made but shows up as something else.
+        if folder.lstat(core.TRASH) is None:
+            raise
+    return True
+
+
+def _unmake_trash(folder: Folder) -> None:
+    """Take back what ``_make_trash`` just made: an empty folder, or the link it turned into (never its target)."""
+    try:
+        st = folder.lstat(core.TRASH)
+        if st is not None and stat_mod.S_ISLNK(st.st_mode):
+            os.unlink(core.TRASH, dir_fd=folder.fd)
+        elif st is not None:
+            os.rmdir(core.TRASH, dir_fd=folder.fd)
+    except OSError:
+        pass   # what stays is seen by the next delete, which does not try again
+
+
+def _trash(root: Root, parts: list[str], create: bool = True) -> Folder:
+    """The trash in folder ``parts``: the top of the drive (``[]``) or of a filesystem mounted inside it, or a
+    first-level folder. Without ``create`` a missing one is a 404."""
+    folder = Folder(root, parts)
+    made, fd = False, -1
+    try:
+        try:
+            made = create and _make_trash(folder)
+            fd = os.open(core.TRASH, _DIR | _NOFOLLOW, dir_fd=folder.fd)
+        except OSError as exc:
+            wrong = exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", -1))
+            if not create and (wrong or exc.errno == errno.ENOENT):
+                raise DriveError(404, "that entry is no longer in the trash")
+            if create and (wrong or made or exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)):
+                raise _Unusable(500, "the trash folder could not be opened")
+            raise DriveError(500, "the trash folder could not be opened")
+        if os.fstat(fd).st_dev != folder.dev or (folder.mount_id is not None and _mount_id(fd) != folder.mount_id):
+            raise _Unusable(400, "the trash folder is on another filesystem")
+    except BaseException as exc:
+        if fd >= 0:
+            os.close(fd)
+        if made:
+            _unmake_trash(folder)
+        if create and isinstance(exc, _Unusable):
+            _misplaced.add(_key(folder))
         folder.__exit__()
-        if not create and exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
-            raise DriveError(404, "that entry is no longer in the trash")
-        raise DriveError(500, "the trash folder could not be opened")
-    if os.fstat(fd).st_dev != folder.dev or (folder.mount_id is not None and _mount_id(fd) != folder.mount_id):
-        os.close(fd)
-        folder.__exit__()
-        raise DriveError(400, "the trash folder is on another filesystem")
+        raise
     os.close(folder.fd)
-    folder.fd, folder.parts = fd, mount_parts + [core.TRASH]
+    folder.fd, folder.parts = fd, parts + [core.TRASH]
     return folder
 
 
+def _trash_for(root: Root, mount_parts: list[str], inside: list[str]) -> Folder:
+    """The trash that takes an item from folder ``inside`` of the filesystem at ``mount_parts``, made if missing."""
+    for _attempt in range(3):   # the top, then the first-level folder, then the reason neither works
+        place = _trash_place(root, mount_parts, inside)
+        try:
+            trash = _trash(root, place)
+        except _Unusable:
+            continue
+        if place != mount_parts:
+            try:
+                _mark(root, mount_parts, trash)
+            except BaseException:
+                trash.__exit__()
+                with Folder(root, place) as folder:
+                    _unmake_trash(folder)   # only succeeds while it is empty
+                raise
+        return trash
+    raise DriveError(500, "the trash folder could not be opened")
+
+
+def _mark(root: Root, mount_parts: list[str], trash: Folder) -> None:
+    """Record in a first-level folder's trash what it is, before anything goes into it."""
+    with Folder(root, mount_parts) as top:
+        marks = [FIRST_LEVEL] + ([NO_TOP] if _key(top) in _misplaced else [])
+        for name in marks:
+            try:
+                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=trash.fd))
+            except FileExistsError:
+                pass
+        _scanned[_key(top)] = _first_level(top) | {trash.parts[-2]}
+
+
 def _trash_roots(root: Root) -> list[list[str]]:
-    """Where this drive's trash folders can be: its top and, with ``allow_mount_writes``, each mount inside it."""
+    """The tops of the filesystems this drive writes to: its own and, with ``allow_mount_writes``, each mount."""
     if not root.allow_mount_writes:
         return [[]]
     try:
@@ -782,25 +942,32 @@ def _trash_roots(root: Root) -> list[list[str]]:
         return [[]]
 
 
+def _trash_places(root: Root, mount_parts: list[str], fresh: bool = True) -> list[list[str]]:
+    """Every folder that can hold a trash for the filesystem at ``mount_parts``: its top, then first-level ones."""
+    try:
+        with Folder(root, mount_parts) as top:
+            return [mount_parts] + [mount_parts + [name] for name in sorted(_first_level(top, fresh))]
+    except (DriveError, OSError):
+        return [mount_parts]
+
+
 def _find_trash(root: Root, entry_id: Any) -> Folder:
     """The trash folder that holds ``entry_id``."""
     if not isinstance(entry_id, str) or not TRASH_ID.match(entry_id):
         raise DriveError(400, "not a trash entry")
-    if not root.allow_mount_writes:
-        return _trash(root, [], create=False)
+    failed: Optional[DriveError] = None
     for mount_parts in _trash_roots(root):
-        try:
-            trash = _trash(root, mount_parts, create=False)
-        except (DriveError, OSError):
-            continue   # one unreadable mount must not hide the others
-        try:
-            found = trash.lstat(entry_id) is not None
-        except OSError:
-            found = False
-        if found:
-            return trash
-        trash.__exit__()
-    raise DriveError(404, "that entry is no longer in the trash")
+        for place in _trash_places(root, mount_parts):
+            try:
+                trash = _trash(root, place, create=False)
+            except (DriveError, OSError) as exc:
+                if isinstance(exc, DriveError) and exc.status != 404 and not root.allow_mount_writes:
+                    failed = failed or exc
+                continue   # one unreadable place must not hide the others
+            if _has(trash, entry_id):
+                return trash
+            trash.__exit__()
+    raise failed or DriveError(404, "that entry is no longer in the trash")
 
 
 def _entry(trash: Folder, entry_id: Any) -> tuple[Folder, dict]:
@@ -845,6 +1012,17 @@ def _purge_expired(trash: Folder, days: int, now: float) -> None:
             shutil.rmtree(entry_id, dir_fd=trash.fd, ignore_errors=True)
 
 
+def _purge_expired_elsewhere(root: Root, mount_parts: list[str], done: list[str], days: int, now: float) -> None:
+    """The same for the other places on this filesystem that are known to hold a trash."""
+    for place in _trash_places(root, mount_parts, fresh=False):
+        if place != done:
+            try:
+                with _trash(root, place, create=False) as trash:
+                    _purge_expired(trash, days, now)
+            except (DriveError, OSError):
+                pass   # the item is already in the trash; an old one there waits for the next time
+
+
 @_guard
 def delete(key: str, rel: Any) -> dict:
     """Move ``rel`` into the trash on its own filesystem (one rename); returns the trash entry's id."""
@@ -855,12 +1033,15 @@ def delete(key: str, rel: Any) -> dict:
     with Folder(root, parts[:-1]) as parent:
         st = _existing(parent, parts[-1])
         _refuse_holding_mount(parent, parts[-1])
-        with _trash(root, parent.mount_root_parts) as trash:
+        mount_parts = parent.mount_root_parts
+        with _trash_for(root, mount_parts, parent.parts[len(mount_parts):]) as trash:
+            _refuse_holding_trash(parent, parts[-1], st)
+            place = trash.parts[:-1]
             entry_id = f"{int(now):010d}-{secrets.token_hex(6)}"
             os.mkdir(entry_id, 0o700, dir_fd=trash.fd)
             efd = os.open(entry_id, _DIR | _NOFOLLOW, dir_fd=trash.fd)
             try:
-                meta = {"path": "/".join(parts[len(parent.mount_root_parts):]), "deleted": now, "dir": _is_dir(st),
+                meta = {"path": "/".join(parts[len(place):]), "deleted": now, "dir": _is_dir(st),
                         "size": None if _is_dir(st) else st.st_size}
                 mfd = os.open("meta.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=efd)
                 with os.fdopen(mfd, "w", encoding="utf-8") as fh:
@@ -877,6 +1058,7 @@ def delete(key: str, rel: Any) -> dict:
             finally:
                 os.close(efd)
             _purge_expired(trash, core.trash_days(), now)
+        _purge_expired_elsewhere(root, mount_parts, place, core.trash_days(), now)
     return {"ok": True, "id": entry_id, "path": "/".join(parts)}
 
 
@@ -890,10 +1072,13 @@ def trash_list(key: str) -> dict:
         return {"ok": True, "entries": [], "days": days, "writable": False}
     out: list[dict] = []
     writable = False
-    for mount_parts in _trash_roots(root):
+    places = [place for mount_parts in _trash_roots(root) for place in _trash_places(root, mount_parts)]
+    for place in places:
         try:
-            writable = writable or (root.writable and _trash_refusal_at(root, mount_parts) is None)
-            with _trash(root, mount_parts, create=False) as trash:
+            if root.writable and not writable:
+                with Folder(root, place) as holder:
+                    writable = _holder_refusal(holder) is None
+            with _trash(root, place, create=False) as trash:
                 if root.writable:
                     _purge_expired(trash, days, time.time())
                 for entry_id in os.listdir(trash.fd):
@@ -909,8 +1094,8 @@ def trash_list(key: str) -> dict:
                                 "dir": bool(meta.get("dir")), "size": meta.get("size"), "deleted": deleted,
                                 "expires": int(entry_id[:10]) + days * 86400})
         except (DriveError, OSError) as exc:
-            # No trash there, or a mount that cannot be read, which must not hide the others.
-            if not root.allow_mount_writes and getattr(exc, "status", None) not in (404, 503):
+            # No trash there, or a place that cannot be read, which must not hide the others.
+            if len(places) == 1 and not root.allow_mount_writes and getattr(exc, "status", None) not in (404, 503):
                 raise
     out.sort(key=lambda entry: entry["id"], reverse=True)
     return {"ok": True, "entries": out, "days": days, "writable": writable}
