@@ -40,7 +40,7 @@ PREVIEW_TYPES = {
 DEFAULT_TRASH_DAYS = 30
 DEFAULTS: dict[str, Any] = {"roots": [], "max_entries": DEFAULT_MAX_ENTRIES, "shared_settings": False,
                             "trash_days": DEFAULT_TRASH_DAYS, "generated_files": {}, "default_mode": "read",
-                            "sidebar_name": "", "hide_hermes_files": False,
+                            "sidebar_name": "",
                             "single_click_files": False, "single_click_folders": False,
                             "browser_layout": "stacked", "viewer_layout": "beside",
                             "viewer_appearance": "theme", "viewer_font_size": 100, "list_font_size": 100}
@@ -193,11 +193,11 @@ def _config_edit(config_mod: Any):
 
 def save_settings(changes: Any, expected_roots: Any = None) -> dict:
     """Apply a validated partial update to the active profile in one Hermes config transaction."""
-    allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "hide_hermes_files", "generated_files", "browser_layout", "viewer_layout",
+    allowed = {"roots", "max_entries", "trash_days", "shared_settings", "single_click_files", "single_click_folders", "generated_files", "browser_layout", "viewer_layout",
                "viewer_appearance", "viewer_font_size", "list_font_size", "default_mode", "sidebar_name"}
     if not isinstance(changes, dict) or not changes or set(changes) - allowed:
         raise DriveError(422, "expected a non-empty settings object with known fields")
-    for key in ("shared_settings", "single_click_files", "single_click_folders", "hide_hermes_files"):
+    for key in ("shared_settings", "single_click_files", "single_click_folders"):
         if key in changes and type(changes[key]) is not bool:
             raise DriveError(422, f"{key} must be a boolean")
     if "default_mode" in changes and changes["default_mode"] not in MODES:
@@ -442,94 +442,6 @@ def _profile_homes() -> list[tuple[str, Path]]:
     except (OSError, ValueError, TypeError, ImportError):
         logger.warning("advanced-drive: could not enumerate other Hermes profiles", exc_info=True)
     return homes
-
-
-HERMES_FILE_NAMES = ("SOUL.md", "AGENTS.md", "memories/MEMORY.md", "memories/USER.md")
-HERMES_FILE_MAX_BYTES = 2 * 1024 * 1024
-
-
-def _hermes_file_path(profile: str, name: str) -> tuple[Path, str]:
-    """Resolve a fixed Hermes file in a home returned by Hermes, without following links."""
-    if name not in HERMES_FILE_NAMES:
-        raise DriveError(404, "not found")
-    homes = dict(_profile_homes())
-    if profile not in homes:
-        raise DriveError(404, "not found")
-    home = homes[profile]
-    if home.is_symlink():
-        raise DriveError(404, "not found")
-    path = home.joinpath(*name.split("/"))
-    try:
-        cursor = home
-        parts = name.split("/")
-        for index, component in enumerate(parts):
-            cursor = cursor / component
-            mode = cursor.lstat().st_mode
-            if stat_mod.S_ISLNK(mode):
-                raise DriveError(404, "not found")
-            if index < len(parts) - 1 and not stat_mod.S_ISDIR(mode):
-                raise DriveError(404, "not found")
-        if not stat_mod.S_ISREG(mode):
-            raise DriveError(404, "not found")
-        real_home = home.resolve(strict=True)
-        real_path = path.resolve(strict=True)
-        if not _inside(real_home, real_path):
-            raise DriveError(404, "not found")
-    except (OSError, RuntimeError):
-        raise DriveError(404, "not found")
-    return path, name
-
-
-def hermes_files() -> dict:
-    """List existing regular files from Hermes-resolved profile homes only."""
-    profiles = []
-    for profile, _home in _profile_homes():
-        files = []
-        for name in HERMES_FILE_NAMES:
-            try:
-                _hermes_file_path(profile, name)
-                files.append(name)
-            except DriveError:
-                continue
-        profiles.append({"name": profile, "files": files})
-    return {"profiles": profiles}
-
-
-def read_hermes_file(profile: str, name: str) -> dict:
-    """Read one allowlisted regular file without following any component symlink."""
-    path, clean_name = _hermes_file_path(profile, name)
-    homes = dict(_profile_homes())
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    directory = getattr(os, "O_DIRECTORY", 0)
-    home_fd = current_fd = None
-    try:
-        home_fd = os.open(homes[profile], flags | directory)
-        current_fd = home_fd
-        parts = clean_name.split("/")
-        for component in parts[:-1]:
-            next_fd = os.open(component, flags | directory, dir_fd=current_fd)
-            if current_fd != home_fd:
-                os.close(current_fd)
-            current_fd = next_fd
-        fd = os.open(parts[-1], flags, dir_fd=current_fd)
-        try:
-            st = os.fstat(fd)
-            if not stat_mod.S_ISREG(st.st_mode) or st.st_size > HERMES_FILE_MAX_BYTES:
-                raise DriveError(404, "not found")
-            with os.fdopen(fd, "rb", closefd=False) as handle:
-                content = handle.read(HERMES_FILE_MAX_BYTES + 1)
-            if len(content) > HERMES_FILE_MAX_BYTES:
-                raise DriveError(404, "not found")
-            return {"text": content.decode("utf-8", errors="replace"), "name": clean_name}
-        finally:
-            os.close(fd)
-    except (OSError, UnicodeError):
-        raise DriveError(404, "not found")
-    finally:
-        if current_fd is not None and current_fd != home_fd:
-            os.close(current_fd)
-        if home_fd is not None:
-            os.close(home_fd)
 
 
 def location_suggestions() -> dict:

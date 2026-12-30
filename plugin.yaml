@@ -48,11 +48,6 @@ config_schema:
     label: Sidebar name
     description: The name in the Hermes sidebar and on the page, up to 40 characters. Empty means Advanced Drive.
     default: ""
-  hide_hermes_files:
-    type: boolean
-    label: Hide Hermes files
-    description: Hide the read-only Hermes files section below the drives in the page's left list.
-    default: false
   max_entries:
     type: integer
     label: Max entries per folder
