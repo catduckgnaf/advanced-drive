@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.5
+
+- Removes the Hermes files sidebar and profile-file browser, including its UI, API routes, backend reader, tests, and documentation. Configured drive browsing and the Hermes config and SOUL drive types remain available.
+
 ## 0.3.4
 
 - **Trash fallback** ([#27](https://github.com/catduckgnaf/advanced-drive/issues/27), [#28](https://github.com/catduckgnaf/advanced-drive/pull/28)): when a drive's top cannot hold a usable trash folder, deleted items use a marked trash folder in their first-level folder on the same filesystem. Trash listing, restore, purge and expiry find these entries, and listings hide the trash folders.
