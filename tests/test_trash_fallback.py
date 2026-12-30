@@ -174,6 +174,38 @@ def test_a_passing_error_does_not_move_the_trash(rw, monkeypatch):
     assert (rw / core.TRASH / out["id"] / "item").exists()
 
 
+def test_a_passing_error_right_after_mkdir_does_not_move_the_trash(rw, monkeypatch):
+    real = os.open
+
+    def busy(name, flags, mode=0o777, *, dir_fd=None):
+        if name == core.TRASH:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(name, flags, mode, dir_fd=dir_fd)
+    monkeypatch.setattr(fsops.os, "open", busy)
+    refused(fsops.delete, "rw", "Docs/a.txt")
+    monkeypatch.setattr(fsops.os, "open", real)
+    assert not (rw / core.TRASH).exists() and not (rw / "Docs" / core.TRASH).exists()
+    out = fsops.delete("rw", "Docs/a.txt")
+    assert (rw / core.TRASH / out["id"] / "item").exists()
+
+
+def test_a_refused_permission_is_not_remembered_across_restarts(rw, monkeypatch):
+    real = os.mkdir
+
+    def mkdir(name, mode=0o777, *, dir_fd=None):
+        if name == core.TRASH and Path(os.readlink(f"/proc/self/fd/{dir_fd}")) == rw:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(name, mode, dir_fd=dir_fd)
+    monkeypatch.setattr(fsops.os, "mkdir", mkdir)
+    first = fsops.delete("rw", "Docs/a.txt")
+    assert (rw / "Docs" / core.TRASH / first["id"]).is_dir()
+    monkeypatch.setattr(fsops.os, "mkdir", real)
+    restart()
+    fsops.delete("rw", "top.txt")
+    assert (rw / core.TRASH).is_dir()
+    assert paths() == ["Docs/a.txt", "top.txt"]
+
+
 def test_first_level_trash_is_hidden_and_not_an_ordinary_folder(rw, monkeypatch):
     linking_top(monkeypatch, rw)
     out = fsops.delete("rw", "Docs/a.txt")
