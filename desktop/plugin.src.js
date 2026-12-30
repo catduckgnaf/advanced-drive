@@ -67,10 +67,6 @@ const CSS = `
 .adr-rail-head{display:flex;align-items:center;gap:8px;padding:8px 14px 8px}
 .adr-rail-head h2{font-size:13px;font-weight:600;margin:0;flex:1}
 .adr-drives{flex:1;overflow-y:auto;padding:2px 8px 8px}
-.adr-hermes-files{flex-shrink:0;max-height:42%;overflow:auto;padding:4px 8px;border-top:1px solid var(--ui-stroke-secondary)}
-.adr-hermes-title,.adr-hermes-profile,.adr-hermes-file{display:block;width:100%;text-align:left;font:inherit;border:0;background:transparent;color:inherit;cursor:pointer;border-radius:5px;padding:5px 8px}
-.adr-hermes-title{font-weight:600}.adr-hermes-profile{padding-left:14px;color:var(--ui-text-secondary)}.adr-hermes-file{padding-left:30px;font-size:12px;color:var(--ui-text-secondary)}
-.adr-hermes-title:hover,.adr-hermes-profile:hover,.adr-hermes-file:hover{background:var(--ui-bg-secondary);color:var(--ui-text-primary)}
 .adr-drive{display:flex;align-items:flex-start;gap:8px;padding:7px 8px;border-radius:7px;cursor:pointer}
 .adr-drive:hover{background:var(--ui-bg-secondary)}
 .adr-drive[data-shown=true]{background:var(--ui-bg-secondary)}
@@ -606,46 +602,7 @@ function Pane({ item, nav, onClose, title, size, view, pdf, tools = [], children
   ] })
 }
 
-function hermesMarkdownLine(line) {
-  const heading = /^(#{1,6})\s+(.*)$/.exec(line)
-  if (heading) return { kind: 'heading', level: heading[1].length, text: heading[2] }
-  if (!line.trim()) return { kind: 'blank', text: '' }
-  const list = /^\s*[-*]\s+(.*)$/.exec(line)
-  if (list) return { kind: 'list', text: list[1] }
-  const quote = /^>\s?(.*)$/.exec(line)
-  if (quote) return { kind: 'quote', text: quote[1] }
-  return { kind: 'paragraph', text: line }
-}
-
-function HermesFileView({ ctx, item, onClose, view }) {
-  const [state, setState] = useState(null)
-  useEffect(() => {
-    let live = true
-    ctx.rest(`/hermes-file?${query({ profile: item.profile, name: item.rel })}`)
-      .then(unwrap).then(data => { if (live) setState({ text: data.text }) })
-      .catch(error => { if (live) setState({ error: String(error?.message || error) }) })
-    return () => { live = false }
-  }, [ctx, item.profile, item.rel])
-  const lines = (state?.text || '').split(/\r?\n/)
-  const content = state?.error ? jsx('div', { role: 'alert', className: 'adr-note', children: `Could not open this file: ${state.error}` })
-    : !state ? jsx('div', { className: 'adr-note', children: 'Loading…' })
-      : jsx('article', { className: 'adn', children: lines.map((line, i) => {
-        const parsed = hermesMarkdownLine(line)
-        const text = parsed.text
-        const inline = text.split(/(`[^`]*`|\*\*.*?\*\*)/g).map((part, n) =>
-          part.startsWith('`') ? jsx('code', { children: part.slice(1, -1) }, n)
-            : part.startsWith('**') ? jsx('strong', { children: part.slice(2, -2) }, n) : part)
-        if (parsed.kind === 'heading') return jsx(`h${parsed.level}`, { children: inline }, i)
-        if (parsed.kind === 'blank') return jsx('br', {}, i)
-        if (parsed.kind === 'list') return jsx('p', { children: ['• ', ...inline] }, i)
-        if (parsed.kind === 'quote') return jsx('blockquote', { children: inline }, i)
-        return jsx('p', { children: inline }, i)
-      }) })
-  return jsx(Pane, { item, onClose, view, title: `${item.profile} · ${item.rel}`, children: content })
-}
-
 function viewerKind(item, drive) {
-  if (item.hermesFile) return 'hermes-file'
   if (item.trash) return 'trash'
   if (/\.pdf$/i.test(item.rel)) return 'pdf'
   if (/\.(docx|xlsx)$/i.test(item.rel)) return 'doc'
@@ -665,7 +622,6 @@ function Viewer({ ctx, item: first, drive, onClose, view }) {
   const props = { ctx, item, drive, nav, onClose, view }
   const key = `${stack.length}:${item.rel}:${item.edit ? 'e' : ''}`
   switch (viewerKind(item, drive)) {
-    case 'hermes-file': return jsx(HermesFileView, props, key)
     case 'trash': return jsx(TrashView, props, key)
     case 'pdf': return jsx(PdfPreview, props, key)
     case 'doc': return jsx(DocumentPreview, props, key)
@@ -1887,20 +1843,6 @@ function DrivePage({ ctx }) {
   const request = useValue($request)
   const dialog = useValue($dialog)
   const [preview, setPreviewRaw] = useState(null)
-  const [hermesProfiles, setHermesProfiles] = useState([])
-  const [openHermesProfiles, setOpenHermesProfiles] = useState(() => ctx.storage.get('hermes-files-open', null))
-  useEffect(() => {
-    let live = true
-    ctx.rest('/hermes-files').then(unwrap).then(data => {
-      if (!live || !Array.isArray(data?.profiles)) return
-      setHermesProfiles(data.profiles)
-      if (openHermesProfiles === null) {
-        const initial = data.profiles.slice(0, 1).map(p => p.name)
-        setOpenHermesProfiles(initial); ctx.storage.set('hermes-files-open', initial)
-      }
-    }).catch(() => { if (live) setHermesProfiles([]) })
-    return () => { live = false }
-  }, [ctx])
   // Each open gets a fresh viewer, so opening the same file again reloads it.
   const opened = useRef(0)
   const setPreview = useCallback(item => leaveEdits(() => setPreviewRaw(item ? { ...item, n: ++opened.current } : null)), [])
@@ -1994,30 +1936,13 @@ function DrivePage({ ctx }) {
           ] })
         ] }, d.key)
     }) }),
-    !$settings.get()?.hide_hermes_files && jsxs('section', { className: 'adr-hermes-files', children: [
-      jsx('button', { type: 'button', className: 'adr-hermes-title', 'aria-expanded': Boolean(openHermesProfiles?.length),
-        onClick: () => {
-          const next = openHermesProfiles?.length ? [] : hermesProfiles.slice(0, 1).map(p => p.name)
-          setOpenHermesProfiles(next); ctx.storage.set('hermes-files-open', next)
-        }, children: [openHermesProfiles?.length ? '▾' : '▸', ' Hermes files'] }),
-      openHermesProfiles?.length > 0 && hermesProfiles.map(profile => jsxs('div', { children: [
-        jsx('button', { type: 'button', className: 'adr-hermes-profile', 'aria-expanded': openHermesProfiles.includes(profile.name),
-          onClick: () => {
-            const next = openHermesProfiles.includes(profile.name) ? openHermesProfiles.filter(n => n !== profile.name) : [...openHermesProfiles, profile.name]
-            setOpenHermesProfiles(next); ctx.storage.set('hermes-files-open', next)
-          }, children: [openHermesProfiles.includes(profile.name) ? '▾' : '▸', ` ${profile.name}`] }),
-        openHermesProfiles.includes(profile.name) && profile.files.map(file => jsx('button', { type: 'button', className: 'adr-hermes-file',
-          onClick: () => setPreview({ root: '__hermes-files', rel: file, name: file, abs: `${profile.name}/${file}`, profile: profile.name, hermesFile: true }),
-          children: file }, `${profile.name}:${file}`))
-      ] }, profile.name))
-    ] }),
     jsx('div', { className: 'adr-rail-foot', children: active.length < keys.length
       ? jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => setShown(keys), children: 'Show all drives' })
       : 'Click a drive to show only it; tick drives to stack them. Use an item’s icon or context menu to select it without opening. Drives set to write can be changed; deletes go to each drive\'s trash.' })
   ] })
 
   // Hiding its drive closes a viewer, but never an editor with unsaved edits.
-  const showViewer = preview && (preview.hermesFile || (unsaved ? drives : visible).some(d => d.key === preview.root))
+  const showViewer = preview && (unsaved ? drives : visible).some(d => d.key === preview.root)
   return jsxs('div', { className: 'adr', style: { '--adr-list': layout.list / 100 }, children: [rail,
     jsxs('div', { className: 'adr-main', children: [
       jsx(LayoutControls, { layout, update: updateLayout }),
@@ -2112,7 +2037,6 @@ function SettingsPage({ ctx }) {
       number('trash_days', 'Trash retention in days (1–365)', 1, 365),
       check('single_click_files', 'Open files with a single click'),
       check('single_click_folders', 'Open folders with a single click'),
-      check('hide_hermes_files', 'Hide the Hermes files sidebar section'),
       jsx('p', { children: 'Use the icon or right-click an item to select it without opening.' }),
       jsxs('label', { children: ['Additional generated files (JSON: file name to what to edit instead)',
         jsx('textarea', { className: 'adr-input', value: draft.generated_files, disabled: busy, spellCheck: false,
