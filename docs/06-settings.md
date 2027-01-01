@@ -19,13 +19,13 @@ plugins:
           - label: Notes
             path: /srv/notes
             local:
-              windows: '\\\\server\\notes'   # the whole drive, on Windows
+              windows: '\\server\notes'   # the whole drive, on Windows
               macos: /Volumes/notes
           - label: Shared
             path: /srv/shared
             mode: write                       # files here can be changed
             local:
-              windows: {media: '\\\\server\\media'}  # only the media subfolder
+              windows: {media: '\\server\media'}  # only the media subfolder
           - label: Vault
             type: vault                       # no path: this profile's WIKI_PATH
             ignore: [raw, _archive]
